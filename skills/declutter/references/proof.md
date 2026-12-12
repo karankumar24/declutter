@@ -9,7 +9,7 @@
 
 Try each that could apply before calling something dead. Search for the bare name, not just the import path, and search everything git tracks, including config, CI, HTML, SQL and shell.
 
-- **Paths built from strings:** `import(`./pages/${name}`)`, `require(dir + file)`, `glob("handlers/*")`, `fs.readdir` on its folder, `importlib.import_module`, `getattr`, `const_get`. Look for code that loads from the folder, not for the file's name.
+- **Paths built from strings:** ``import(`./pages/${name}`)``, `require(dir + file)`, `glob("handlers/*")`, `fs.readdir` on its folder, `importlib.import_module`, `getattr`, `const_get`. Look for code that loads from the folder, not for the file's name.
 - **Conventions:** frameworks call files by where they sit (routes, pages, middleware, migrations, `conftest.py`, `*.stories.*`, `*.d.ts`). Nothing imports them.
 - **Config and manifests:** `package.json` (`bin`, `exports`, `main`, `scripts`, `sideEffects`), plugin names without their prefix (`"react"` for `eslint-plugin-react`), `pyproject.toml` entry points, tsconfig paths, Dockerfiles, CI, cron, `vercel.json`.
 - **Packages without an import:** command-line tools used in scripts or CI, peer dependencies, type packages, presets, polyfills, loaders, packages loaded by name at run time.

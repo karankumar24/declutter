@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for looking. declutter is one short SKILL.md, and it stays short on purpose: every line costs tokens on every run, and every rule in it is there because something went wrong without it.
+Thanks for looking. declutter is a short SKILL.md, a reference on proving things unused, and a script for files Claude left behind. SKILL.md stays short on purpose: every line costs tokens on every run, and every rule in it is there because something went wrong without it.
 
 ## What fits
 
@@ -16,7 +16,18 @@ Thanks for looking. declutter is one short SKILL.md, and it stays short on purpo
 
 ## Testing a change
 
-There's no test suite; the test is a real run. Copy your edited `skills/declutter` into `~/.claude/skills/`, run `/declutter` on a scope you know well, and check that the proposals and proof make sense. Say in the PR what you ran it on.
+**The script:** `python3 -I tests/test_leftovers.py`. It runs in a throwaway home folder with a stand-in Trash.
+
+**The instructions:** build the trap project, run `/declutter repo` in it with a fresh session, approve the removal list, keep everything it asks about, then grade the result:
+
+```
+python3 evals/trap_project.py make /tmp/shopkit
+python3 evals/trap_project.py grade /tmp/shopkit
+```
+
+It holds code that looks dead but isn't (built paths, names only in config, a public entry, a deliberate shim), real dead code, unfinished work and an uncommitted edit. Nothing under "must stay" may fail. If you found a new way for something to look dead, add it there. Then try your change on a project you know well, and say in the PR what you ran it on.
+
+`guard.py` is the same file as in [sweep](https://github.com/karankumar24/sweep). Change it there first; CI here fails when the copies differ.
 
 ## Style
 

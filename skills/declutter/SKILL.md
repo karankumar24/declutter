@@ -27,11 +27,13 @@ Read `~/.claude/declutter/<absolute repo path with / as ->.md` if it exists. Thi
 
 ## 2. Baseline
 
-Run the project's own type check, linter and the tests for this scope before touching anything, and keep the result. What already fails is not yours to explain later. If nothing can check this code, say so: then only propose what you can prove by reading.
+Run the project's own type check, linter and the tests for this scope before touching anything, and keep the result. What already fails is not yours to explain later. A check that can't run is not a pass: say so. If none can, propose only what you can prove by reading.
 
 ## 3. Find and prove
 
 Look for code no entry point reaches, exports only tests or nothing use, unused packages, settings nothing sets or reads, stored fields nothing reads, scripts, assets and workflows nothing points to, docs and comments that describe what's gone, and the same thing written twice.
+
+**A mention is not a use.** Docs, comments and tests that only describe dead code don't keep it alive: if a feature and its docs only point at each other, propose both as one item. A note that someone outside still uses it does keep it.
 
 Let a tool built for the language find candidates, then try to save each one. Read [references/proof.md](references/proof.md) for which tool, what it can't see, and the places code hides from a search. A tool's report is a lead, never the proof.
 
@@ -52,13 +54,13 @@ Write what I approve and decline, with my reason, into the record file from step
 
 ## 5. Remove
 
-In small batches, each leaving the project working: code first, then what only that code used, then docs. Remove packages with the package manager, so the lockfile stays right. Rewrite a stale doc to match the code instead of deleting the parts people need. After each batch run the baseline checks again. If something new fails, `git restore` that batch and move it to "stayed".
+In small batches, each leaving the project working: code first, then what only that code used, then docs. Remove packages with the package manager, so the lockfile stays right; with no lockfile, edit the manifest by hand instead of installing everything. Leave no `node_modules` or caches that weren't there before. Rewrite a stale doc to match the code instead of deleting the parts people need. After each batch run the baseline checks again. If something new fails, `git restore` that batch and move it to "stayed".
 
 Removing a tracked file doesn't shrink the repo: its history keeps it. Don't promise disk space for it.
 
 ## 6. Finish
 
-What went, what stayed and why, the checks before and after in their own words, and how to undo it (`git restore <files>`, or the Trash). Cross finished items off the record; delete the file once nothing is pending or declined.
+What went, what stayed and why, the checks before and after in their own words, and how to undo it (`git restore <files>`, or the Trash). Keep only pending and declined items in the record, and delete the file when there are none.
 
 ## Files Claude left behind
 

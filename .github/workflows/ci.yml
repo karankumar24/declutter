@@ -1,0 +1,50 @@
+# Tests the leftovers script on macOS (with the Mac's own Python 3.9 and a current one) and Linux, and checks that guard.py is
+# the same file sweep ships. Actions are pinned to commits so a moved tag can't change what runs.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, python: /usr/bin/python3 }
+          - { os: macos-latest, python: python3 }
+          - { os: ubuntu-latest, python: python3 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Script tests
+        run: |
+          ${{ matrix.python }} --version
+          ${{ matrix.python }} -I tests/test_leftovers.py
+      - name: The trap project builds, and passes its own "must stay" checks before anyone touches it
+        run: |
+          ${{ matrix.python }} evals/trap_project.py make "$RUNNER_TEMP/shopkit"
+          ${{ matrix.python }} evals/trap_project.py grade "$RUNNER_TEMP/shopkit"
+      - name: Manifests parse
+        run: ${{ matrix.python }} -c "import json; [json.load(open(p)) for p in ('.claude-plugin/marketplace.json', '.claude-plugin/plugin.json')]"
+  same-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: guard.py matches sweep
+        run: curl -fsSL https://raw.githubusercontent.com/karankumar24/sweep/main/skills/sweep/guard.py | diff - skills/declutter/guard.py
