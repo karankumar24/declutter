@@ -9,6 +9,8 @@ declutter is a prompt. It ships no scripts and makes no network calls of its own
 - removes only what you approve, then runs your project's own typecheck, lint and targeted tests
 - never commits
 
+`/declutter claude` works on files Claude left behind, not code. It also reads Claude Code's session list and transcripts in `~/.claude`, to see what Claude wrote and what a running session is using. It moves what you approve to the Trash and makes no backup copy.
+
 The backups are plain copies of your files, readable by your user, and are never cleaned up automatically.
 
 ## Limits

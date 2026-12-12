@@ -35,9 +35,10 @@ You say "1 to 3". Claude backs up what it's about to change, removes it, fixes t
 ## How it works
 
 - **Scope first.** A folder, `branch`, `uncommitted`, `repo`, or a feature in plain words. On its own, `/declutter` means what this session added.
+- **Claude's own leftovers.** `/declutter claude` finds the screenshots, reports and old builds that earlier sessions left in your projects. It skips projects another session is working in, and what you approve goes to the Trash.
 - **Proof for everything.** Each item shows the search it ran and what came back. If it can't prove something is unused, it stays.
 - **Unsure means it asks.** Code nothing calls *yet*, a flag that's off everywhere, or anything that looks deliberate becomes a question. "It's old" never counts as proof.
-- **Careful removal.** It backs up every file before changing it, puts things back if your checks fail, and never commits.
+- **Careful removal.** It backs up every code file before changing it, puts things back if your checks fail, and never commits.
 
 ## Install
 
