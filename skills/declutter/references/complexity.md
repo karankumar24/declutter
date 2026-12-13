@@ -15,6 +15,7 @@ You can't tell them apart by looking at the code alone. **Find out why it is the
 
 - The reason still holds: it stays.
 - The reason is gone, and you can show that: a candidate.
+- **A plan is not a reason.** "Get ready for S3", "in case we need another one" and "the natural place for a second listener" describe a future. If it hasn't come after some months, and no branch, issue or note is working on it, it's a candidate: propose it, and name the plan and its date so I can say if it's still coming.
 - No reason found: say so, and judge by what it does for the callers it has today.
 
 ## What to look for
@@ -54,7 +55,7 @@ Propose a simplification only when all of these hold:
 3. **You know why it was there,** or looked properly and can say you found nothing.
 4. **Nobody would put it back.** Picture someone who sees only the new version and gets the next likely request. If they'd rebuild the old layer, it earned its place.
 
-When one fails, it stays. When you can't settle one, ask, and say which.
+When one fails, it stays. Ask only when you can't settle one yourself, and say which. When all four hold, propose it, with any doubt written in the item: nothing happens without my yes anyway.
 
 ## Proving nothing changes
 
