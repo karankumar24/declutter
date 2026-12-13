@@ -7,7 +7,7 @@
 
 ## Where code hides from a search
 
-Try each that could apply before calling something dead. Search for the bare name, not just the import path, with `git grep -n <name>`: it covers hidden files such as `.eslintrc.json` and `.github/`, which `rg` skips unless you add `--hidden`.
+Try each that could apply before calling something dead. Search for the bare name, not just the import path, with `git grep -n --untracked <name>` from the top of the repo. It covers hidden files such as `.eslintrc.json` and `.github/`, which `rg` skips unless you add `--hidden`. Without `--untracked` it misses new files that aren't committed yet, and from a subfolder it searches only that folder.
 
 - **Paths built from strings:** ``import(`./pages/${name}`)``, `require(dir + file)`, `glob("handlers/*")`, `fs.readdir` on its folder, `importlib.import_module`, `getattr`, `const_get`. Look for code that loads from the folder, not for the file's name.
 - **Conventions:** frameworks call files by where they sit (routes, pages, middleware, migrations, `conftest.py`, `*.stories.*`, `*.d.ts`). Nothing imports them.
@@ -33,7 +33,7 @@ Run them without adding them to the project. Read the project's own config for t
 | Rust | `cargo machete` for packages (reads text, so confirm each); compiler warnings for code | macros, build scripts, features that are off |
 | Swift | `periphery scan` | Objective-C, Interface Builder, public API |
 
-No tool, or it can't run: say so, and use `git grep -n -w <name>` (always a path or a git command: plain `rg` can sit waiting for input) plus the list above. depcheck is no longer maintained; use knip.
+No tool, or it can't run: say so, and use `git grep -n -w --untracked <name>` (always a path or a git command: plain `rg` can sit waiting for input) plus the list above. depcheck is no longer maintained; use knip.
 
 If a tool reports a huge share of the project as dead, its setup is wrong, not the project.
 

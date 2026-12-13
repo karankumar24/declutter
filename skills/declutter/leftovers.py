@@ -93,8 +93,7 @@ def untracked(repo, spots):
         listing, ok = git(repo, "ls-files", "-z", "--others", "--exclude-standard", "--directory", *(["--ignored"] if ignored else []))
         if not ok:
             raise RuntimeError("git could not list its files")
-        for x in listing.split("\0"):
-            todo.setdefault(x.rstrip("/"), ignored)
+        todo.update((x.rstrip("/"), ignored) for x in listing.split("\0"))  # in both lists: all that is in it is ignored
     todo.pop("", None)
     todo = {x: i for x, i in todo.items() if not any(str(p) in todo for p in Path(x).parents)}  # git can list a folder and its files
     units = {}
@@ -522,7 +521,8 @@ def clean(args):
         print("This machine has no Trash command, so nothing was moved. Needs macOS 15, or gio or trash-cli on Linux.", file=sys.stderr)
         return 2
     repos = sorted({i["repo"] for i in picked.values()})
-    before = {r: git(r, "status", "--porcelain", "--untracked-files=no") for r in repos}
+    state_of = lambda r: git(r, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all")  # noqa: E731
+    before = {r: state_of(r) for r in repos if not guard.runs_filters(r)}
     fresh, skipped, unchecked = look(plan["folders"] or repos)
     fresh, good, freed = {i["id"]: i for i in fresh}, 0, 0
     trouble = [f"{short(r)}: {why}" for r, why in skipped if r in repos] + unchecked
@@ -535,8 +535,8 @@ def clean(args):
         good, freed = good + done, freed + (was["bytes"] if done else 0)
         print(f"{'done' if done else 'NOT DONE'}  {key}  {was['title']}: {outcome}", flush=True)
         guard.record(state("log.jsonl"), dict(when=time.strftime("%Y-%m-%d %H:%M:%S"), what=was["title"], paths=was["paths"], why=was["why"], outcome=outcome))
-    for r in repos:
-        if git(r, "status", "--porcelain", "--untracked-files=no") != before[r]:
+    for r in before:
+        if state_of(r) != before[r]:
             print(f"WARNING: tracked files in {short(r)} changed while this ran. Nothing here touches tracked files; check what else is working there.")
     print(f"\n{good} of {len(picked)} done, {size(freed)}. Space comes back when the Trash is emptied.")
     return 0

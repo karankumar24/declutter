@@ -158,6 +158,36 @@ class Leftovers(unittest.TestCase):
                 self.said("Bash", 9, failed=failed, **call)
                 self.assertEqual(self.verdict("tmp")[0], "ask")
 
+    def test_more_commands_that_only_handled_your_file(self):
+        for command in ("until [ -f tmp/mine.png ]; do sleep 2; done; echo got it", "python3 analyze.py tmp/mine.png", "open tmp/mine.png 2>/dev/null",
+                        "sed -i.bak s/a/b/ tmp/mine.png", "sed -E -i '' s/a/b/ tmp/mine.png", "perl -0777 -pi -e s/a/b/ tmp/mine.png",
+                        "/bin/cp ~/Desktop/mine.png tmp/mine.png", "bash -c 'cp ~/Desktop/mine.png tmp/mine.png'", "cat ~/Desktop/mine.png > tmp/mine.png",
+                        "pbpaste > tmp/mine.png", "install -m644 ~/Desktop/mine.png tmp/mine.png",
+                        "python3 -c \"import shutil; shutil.copy('/Users/me/Desktop/mine.png', 'tmp/mine.png')\"", "node shoot.mjs -o tmp/other.png tmp/mine.png"):
+            with self.subTest(command):
+                self.calls.clear()
+                self.put("tmp/mine.png")
+                self.said("Bash", 9, command=command)
+                self.assertEqual(self.verdict("tmp")[0], "ask")
+
+    @mac
+    def test_commands_whose_output_it_is(self):
+        for command in ("node shoot.mjs --out tmp/a.png", "node shoot.mjs --out=tmp/a.png", "node report.mjs > tmp/a.png", "node report.mjs 2>&1 | tee tmp/a.png",
+                        "ffmpeg -i in.mov -o 'tmp/a.png'", "node shoot.mjs --screenshot tmp/a.png 2>/dev/null"):
+            with self.subTest(command):
+                self.calls.clear()
+                self.put("tmp/a.png")
+                self.said("Bash", 9, command=command)
+                self.assertEqual(self.verdict("tmp")[0], "safe", self.verdict("tmp")[1])
+
+    @mac
+    def test_your_rewrite_is_not_hidden_by_a_later_edit_of_claudes(self):
+        f = self.put("tmp/essay.md", days=20)
+        self.said("Write", 20, file_path=str(f), content="\u2026")
+        os.utime(f, (time.time() - 9 * DAY,) * 2)
+        self.said("Edit", 9, file_path=str(f))
+        self.assertEqual(self.verdict("tmp")[0], "ask")
+
     def test_writes_that_do_not_prove_it(self):
         for name, call in {"it was there before": dict(created=False), "refused": dict(failed=True), "another folder": dict(where="elsewhere")}.items():
             with self.subTest(name):
@@ -213,6 +243,37 @@ class Leftovers(unittest.TestCase):
                 f = self.put(where, text)
                 self.assertEqual(self.verdict("shots")[0], "ask")
                 f.unlink()
+
+    @mac
+    def test_more_ways_a_project_can_name_it(self):
+        self.made("tmp/pre-check.sh")
+        self.assertEqual(self.verdict("tmp")[0], "safe")
+        (self.repo / ".git/info/exclude").write_text("CLAUDE.local.md\n.mcp.json\n.vscode/\n")
+        ways = {".git/hooks/pre-push": "exec tmp/pre-check.sh", "CLAUDE.local.md": "run tmp/pre-check.sh first", ".mcp.json": '{"command": "tmp/pre-check.sh"}',
+                ".vscode/tasks.json": '"tmp/pre-check.sh"', "a.md": "run \u201cpre-check.sh\u201d first", "b.md": "run _pre-check.sh_ first", "c.md": "pre-check.sh\u2014then",
+                "web/package.json": '{"scripts": {"x": "serve tmp"}}', "ci.yml": "path: tmp\n"}
+        for where, text in ways.items():
+            with self.subTest(where):
+                f = self.put(where, text)
+                self.assertEqual(self.verdict("tmp")[0], "ask")
+                f.unlink()
+        (self.repo / "check").symlink_to("tmp/pre-check.sh")
+        sh("git", "add", "check", cwd=self.repo)
+        self.assertIn("named in check", self.verdict("tmp")[1])
+
+    @mac
+    def test_code_that_reads_the_folder_above(self):
+        self.made("shots/cards/ace-one.txt")
+        self.assertEqual(self.verdict("shots/cards")[0], "safe")
+        self.put("src/load.js", "readdirSync('shots', { recursive: true })")
+        self.assertEqual(self.verdict("shots/cards")[0], "ask")
+
+    @mac
+    def test_one_big_tracked_file_does_not_keep_everything(self):
+        self.made("shots/a-one.png")
+        self.put("data.csv", "a,b\n" * 13_000_000)
+        sh("git", "add", "data.csv", cwd=self.repo)
+        self.assertEqual(self.verdict("shots")[0], "safe")
 
     @mac
     def test_names_with_spaces_and_packed_project_files(self):
@@ -272,6 +333,24 @@ class Leftovers(unittest.TestCase):
             self.made(rel)
         self.assertEqual(self.scan(), {})
 
+    def test_more_private_files_and_creative_work(self):
+        for name in ("passwords.txt", "recovery-codes.txt", "seed-phrase.txt", "wallet.json", "auth.json", "cookies.txt", "kubeconfig.yaml", "prod.pgdump", "data.rdb",
+                     "data.realm", "backup.zip", "checkpoint.pt", "model.safetensors", "song.aup3", "art.kra", "art.xcf", "scene.c4d", "film.fcpxml", "beat.flp", "budget.xlsx"):
+            self.made(f"tmp/{name}")
+        self.assertEqual(self.scan(), {})
+        self.assertIn("20 protected files", self.run_("scan", self.repo)[1])
+
+    def test_ordinary_names_that_only_look_private(self):
+        names = ("tokens.css", "tokenizer.json", "secretary.png", "monkey.txt", "old.bak")
+        for name in names:
+            self.made(f"tmp/{name}")
+        self.assertEqual(set(self.scan()), {"tmp"})
+
+    def test_a_private_key_alone_in_a_folder(self):
+        self.put("tmp/server", text="x" * 3000 + "-----BEGIN OPENSSH PRIVATE KEY-----")
+        self.said("Bash", 9, command="ssh-keygen -N '' -f tmp/server")
+        self.assertEqual(self.verdict("tmp"), ("keep", "server holds a private key"))
+
     def test_a_private_key_by_any_name(self):
         self.made("tmp/server.txt", text="-----BEGIN OPENSSH PRIVATE KEY-----\nabc")
         self.made("tmp/sub/x.txt")
@@ -316,6 +395,23 @@ class Leftovers(unittest.TestCase):
                 os.utime(self.repo / ".git" / f, (time.time() - 30 * DAY,) * 2)
             self.assertEqual(set(self.scan()), {"dist", "node_modules"})
 
+    def test_several_named_folders_are_all_looked_at(self):
+        for rel in ("tmp/a.txt", "shots/b.png", "output/c.txt"):
+            self.made(rel)
+        self.assertEqual(set(self.scan(self.repo / "shots", self.repo / "tmp")), {"shots", "tmp"})
+
+    @mac
+    def test_nothing_is_listed_twice(self):
+        """git names a folder that holds only ignored files, and the files in it as well."""
+        for rel in ("feat/one.tmp.png", "feat/two.tmp.png"):
+            self.made(rel)
+        got = self.scan()
+        self.assertEqual((set(got), got["feat"]["verdict"]), ({"feat"}, "safe"), got["feat"]["why"])
+        self.assertIn("1 of 1 done", self.run_("clean", "leftovers:safe")[1])
+        self.made("feat/one.tmp.png")
+        self.made("feat/idea.ts")  # one that git does not ignore
+        self.assertEqual(self.scan()["feat"]["verdict"], "ask")
+
     def test_only_the_named_folder_is_looked_at(self):
         self.made("tmp/a.png")
         self.made("shots/b.png")
@@ -344,6 +440,21 @@ class Leftovers(unittest.TestCase):
         chat.write_text(f"open {self.repo}/shots/a.png")
         with mock.patch.object(guard.Guard, "_live", lambda g: ({sid(5): "/elsewhere", sid(99): "/"}, [], [])):
             self.assertIn("a running session talks about it", self.verdict("shots")[1])
+
+    def test_a_session_elsewhere_that_names_it_the_short_way(self):
+        self.made("shots/a-one.png")
+        chat = self.claude / f"projects/other/{sid(5)}.jsonl"
+        chat.parent.mkdir()
+        chat.write_text(f"cd {self.repo} && open shots/a-one.png")
+        with mock.patch.object(guard.Guard, "_live", lambda g: ({sid(5): "/elsewhere", sid(99): "/"}, [], [])):
+            self.assertIn("a running session talks about it", self.verdict("shots")[1])
+
+    def test_a_program_started_with_a_relative_path(self):
+        self.made("tmp/w.py")
+        p = subprocess.Popen(["/bin/sleep", "30"], cwd=self.repo)
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        with mock.patch.object(guard.Guard, "_live", lambda g: ({sid(99): "/"}, [], [(p.pid, "python3 tmp/w.py")])):
+            self.assertEqual(self.verdict("tmp")[0], "keep")
 
     @mac
     def test_a_project_this_session_is_in_is_not_skipped(self):
@@ -387,6 +498,24 @@ class Leftovers(unittest.TestCase):
                 self.assertTrue(a.exists())
                 shutil.rmtree(self.repo / "shots")
                 (self.repo / "README.md").unlink(missing_ok=True)
+
+    def test_a_minute_passing_does_not_lose_a_group(self):
+        now = time.time()
+        for name, minutes in (("a", 29.4), ("b", 28.6)):
+            self.put(f"{name}-one.tmp.png", days=minutes / 1440)
+        key = self.key("a-one.tmp.png")
+        self.assertEqual(key, self.key("b-one.tmp.png"))
+        with mock.patch.object(guard.time, "time", lambda: now + 30):
+            self.assertIn("1 of 1 done", self.run_("clean", key)[1])
+
+    def test_a_repos_file_filter_is_never_run(self):
+        trap = self.tmp / "ran"
+        a = self.made("shots/a.png")
+        sh("git", "config", "filter.z.clean", f"touch {trap}; cat", cwd=self.repo)
+        (self.repo / ".git/info/attributes").write_text("* filter=z\n")
+        os.utime(self.repo / "src/app.js")
+        self.run_("clean", self.key("shots"))
+        self.assertEqual((trap.exists(), a.exists()), (False, False))
 
     def test_something_shown_as_kept_cannot_be_cleaned_later(self):
         a, note = self.made("shots/a.png"), self.put("HANDOFF.md", "a.png")

@@ -13,7 +13,7 @@ If its first word is exactly `claude`, skip to [Files Claude left behind](#files
 
 - **No proof, no removal.** Proof is a command and what it returned, after an honest try at showing the thing is alive. Age, a name, and "looks unused" are not proof. What you can't prove stays.
 - **My yes first, for exactly what I was shown.** Don't re-argue what I decline.
-- **Git is the undo.** Work on files that were committed as they stood when you started. A file that already had uncommitted changes is mine or another session's: leave it, and list what you would have removed from it. The exception is a scope that *is* uncommitted work (`uncommitted`, or what this session added): there, save `git diff HEAD` to your scratchpad first and tell me where. Untracked files go to the Trash (`/usr/bin/trash`, or `gio trash` on Linux), never `rm`. No git here? Then only whole files, to the Trash, and no edits.
+- **Git is the undo.** Work on files that were committed as they stood when you started. A file that already had uncommitted changes is mine or another session's: leave it, and list what you would have removed from it. The exception is a scope that *is* uncommitted work (`uncommitted`, or what this session added): there, save `git diff --binary HEAD` and a copy of each untracked file you will edit to your scratchpad first, and tell me where. In that scope never run `git restore`: it goes back to the last commit and takes the rest of the work with it. Reverse your own edit instead. Untracked files go to the Trash (`/usr/bin/trash`, or `gio trash` on Linux), never `rm`. No git here? Then only whole files, to the Trash, and no edits.
 - **Nothing outside the scope changes.** A problem you notice out there gets one line at the end.
 - **Never commit, push or install tools into the project.**
 
@@ -39,7 +39,7 @@ Let a tool built for the language find candidates, then try to save each one. Re
 
 For a big scope, read-only subagents can survey parts in parallel. Give them the proof rules, and check their claims yourself before showing me.
 
-**Dead or unfinished?** `git log -S<name>` tells them apart. It had a caller once and lost it: a candidate. It never had one, and it is recent or a note says it's next: a question. Also questions: code only its own tests use, a flag that's off everywhere, data saved but never read, anything public that code outside this repo could use, and anything that looks deliberate, like a shim, a guard or a duplicate with a reason.
+**Dead or unfinished?** Ask only when something points to unfinished: a note or handoff says it's next, or `git log -S<name>` shows a recent commit, separate from the project's first import, that added it without a caller. Otherwise code with no caller is a candidate, whether it lost one or never had one. Also questions: code only its own tests use, a flag that's off everywhere, data saved but never read, anything public that code outside this repo could use, and anything that looks deliberate, like a shim, a guard or a duplicate with a reason.
 
 ## 4. Ask
 
@@ -47,20 +47,20 @@ Questions first, with AskUserQuestion, your recommendation on top. Then the list
 
 ```
 1. src/billing/legacy-invoice.ts (212 lines): nothing imports it.
-   git grep -n "legacy-invoice" → only itself; no dynamic import builds that path; not in package.json exports
+   git grep -n --untracked "legacy-invoice" → only itself; no dynamic import builds that path; not in package.json exports
 ```
 
 Write what I approve and decline (with my reason if I gave one; an answer of "keep" counts as declined) into the record file from step 1 before you start removing. If we stop halfway, the next session picks it up there.
 
 ## 5. Remove
 
-In small batches, each leaving the project working: code first, then what only that code used, then docs. Delete tracked files plainly, without staging, so `git restore <file>` brings them back. Remove packages with the package manager, so the lockfile stays right; with no lockfile, edit the manifest by hand instead of installing everything. Leave no `node_modules` or caches that weren't there before. Rewrite a stale doc to match the code instead of deleting the parts people need. After each batch run the baseline checks again. If something new fails, undo that batch's own edits (not the whole file, if an earlier batch touched it too) and move it to "stayed".
+In small batches, each leaving the project working: code first, then what only that code used, then docs. Delete tracked files plainly, without staging, so `git restore <file>` brings them back (except in a scope of uncommitted work, as above). Remove packages with the package manager, so the lockfile stays right; with no lockfile, edit the manifest by hand instead of installing everything. Leave no `node_modules` or caches that weren't there before. Rewrite a stale doc to match the code instead of deleting the parts people need. After each batch run the baseline checks again. If something new fails, undo that batch's own edits (not the whole file, if an earlier batch touched it too) and move it to "stayed".
 
 Removing a tracked file doesn't shrink the repo: its history keeps it. Don't promise disk space for it.
 
 ## 6. Finish
 
-What went, what stayed and why, the checks before and after in their own words, and how to undo it (`git restore <files>`, or the Trash). Keep only pending and declined items in the record, and delete the file when there are none.
+What went, what stayed and why, the checks before and after in their own words, and how to undo it (`git restore <files>`, the saved diff for uncommitted work, or the Trash). Keep only pending and declined items in the record, and delete the file when there are none.
 
 ## Files Claude left behind
 
