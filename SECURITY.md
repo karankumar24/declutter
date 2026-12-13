@@ -6,7 +6,7 @@
 
 - reads files in your project, and runs searches, git and your own checks
 - may run a dead-code tool through `npx`, `uvx` or `go run`. That downloads the tool, but adds nothing to your project
-- edits or removes only what you approve, and only files that are committed as they stand, so `git restore` brings them back. Files git doesn't track go to the Trash
+- edits or removes only what you approve, and only files that are committed as they stand, so `git restore` brings them back. Point it at uncommitted work and it saves a diff of it first. Files git doesn't track go to the Trash
 - keeps a short record of what you approved and declined in `~/.claude/declutter/`
 - never commits and makes no backup copies
 
