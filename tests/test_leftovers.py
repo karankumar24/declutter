@@ -245,8 +245,8 @@ class Leftovers(unittest.TestCase):
         os.chmod(f, 0)
         self.assertIn("README.md could not be searched", self.verdict("shots")[1])
         os.chmod(f, 0o644)
-        with mock.patch.object(leftovers.Mentions, "TOO_BIG", 1):
-            self.assertIn("could not be searched", self.verdict("shots")[1])
+        with mock.patch.object(leftovers.Mentions, "CHUNK", 5):  # a big file is read in pieces, and a name cut in two is still found
+            self.assertEqual(self.verdict("shots")[0], "ask")
 
     @mac
     def test_recent_is_asked(self):

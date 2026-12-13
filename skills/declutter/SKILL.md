@@ -54,7 +54,7 @@ Write what I approve and decline (with my reason if I gave one; an answer of "ke
 
 ## 5. Remove
 
-In small batches, each leaving the project working: code first, then what only that code used, then docs. Delete without staging, so `git restore <file>` brings it back. Remove packages with the package manager, so the lockfile stays right; with no lockfile, edit the manifest by hand instead of installing everything. Leave no `node_modules` or caches that weren't there before. Rewrite a stale doc to match the code instead of deleting the parts people need. After each batch run the baseline checks again. If something new fails, undo that batch's own edits (not the whole file, if an earlier batch touched it too) and move it to "stayed".
+In small batches, each leaving the project working: code first, then what only that code used, then docs. Delete tracked files plainly, without staging, so `git restore <file>` brings them back. Remove packages with the package manager, so the lockfile stays right; with no lockfile, edit the manifest by hand instead of installing everything. Leave no `node_modules` or caches that weren't there before. Rewrite a stale doc to match the code instead of deleting the parts people need. After each batch run the baseline checks again. If something new fails, undo that batch's own edits (not the whole file, if an earlier batch touched it too) and move it to "stayed".
 
 Removing a tracked file doesn't shrink the repo: its history keeps it. Don't promise disk space for it.
 
