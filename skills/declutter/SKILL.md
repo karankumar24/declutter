@@ -19,7 +19,7 @@ If its first word is exactly `claude`, skip to [Files Claude left behind](#files
 
 ## 1. Scope
 
-Empty: what this session added. `uncommitted`, `branch` (against `git symbolic-ref refs/remotes/origin/HEAD`, else main or master), `repo`, a path or a glob: take them literally. A feature in words: find its files. If my words could mean a little or a lot, take the little and name the other.
+Empty: what this session added. `uncommitted`, `branch` (against `git symbolic-ref refs/remotes/origin/HEAD`, else main or master), `repo`, a path or a glob: take them literally. `uncommitted` and `branch` mean the changed lines, not the whole files they are in. A feature in words: find its files. If my words could mean a little or a lot, take the little and name the other.
 
 Say in two or three lines what's in, what's out and how many files. Wait for me only if you had to guess, or if it's over about 40 files; then show counts per category first and let me narrow.
 
@@ -54,7 +54,7 @@ Write what I approve and decline (with my reason if I gave one; an answer of "ke
 
 ## 5. Remove
 
-In small batches, each leaving the project working: code first, then what only that code used, then docs. Delete tracked files plainly, without staging, so `git restore <file>` brings them back (except in a scope of uncommitted work, as above). Remove packages with the package manager, so the lockfile stays right; with no lockfile, edit the manifest by hand instead of installing everything. Leave no `node_modules` or caches that weren't there before. Rewrite a stale doc to match the code instead of deleting the parts people need. After each batch run the baseline checks again. If something new fails, undo that batch's own edits (not the whole file, if an earlier batch touched it too) and move it to "stayed".
+In small batches, each leaving the project working: code first, then what only that code used, then docs. Delete tracked files plainly, without staging, so `git restore <file>` brings them back; in a scope of uncommitted work the saved diff and copies are the undo. Remove packages with the package manager, so the lockfile stays right; with no lockfile, edit the manifest by hand instead of installing everything. Leave no `node_modules` or caches that weren't there before. Rewrite a stale doc to match the code instead of deleting the parts people need. After each batch run the baseline checks again. If something new fails, undo that batch's own edits (not the whole file, if an earlier batch touched it too) and move it to "stayed".
 
 Removing a tracked file doesn't shrink the repo: its history keeps it. Don't promise disk space for it.
 
