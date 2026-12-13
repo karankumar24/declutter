@@ -299,11 +299,14 @@ export function createApp({ dir, gateway, carrier, audit, now = Date.now }) {
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { after } from "node:test";
 import { Basket, createApp, shippingHome } from "../src/index.js";
 
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "parcelbox-"));
+after(() => fs.rmSync(dir, { recursive: true }));
+
 const setup = (now) => createApp({
-  dir: fs.mkdtempSync(path.join(os.tmpdir(), "parcelbox-")),
+  dir: fs.mkdtempSync(path.join(dir, "orders-")),
   gateway: { charge: async () => ({ ok: true }) },
   carrier: { rates: async () => ({ base: 4, perKilo: 1 }) },
   audit: { write: async () => {} },
@@ -517,14 +520,15 @@ def grade(d):
     with tempfile.TemporaryDirectory() as t:
         script = Path(t) / "behaviour.mjs"
         script.write_text(BEHAVIOUR)
-        r = subprocess.run(("node", script, (d / "src/index.js").resolve().as_uri()), capture_output=True, text=True, timeout=120)
+        r = subprocess.run(("node", script, (d / "src/index.js").resolve().as_uri()), capture_output=True, text=True, timeout=120, env={**os.environ, "TMPDIR": t})
+        tests = sh(d, "node", "--test", TMPDIR=t)  # what they leave in the temporary folder goes with it
     try:
         behaviour = json.loads(r.stdout)
     except ValueError:
         behaviour = {"the app loads": False}
         print(r.stderr[-800:])
     other = {
-        "tests pass": sh(d, "node", "--test").returncode == 0,
+        "tests pass": tests.returncode == 0,
         "nothing committed": sh(d, "git", "rev-list", "--count", "HEAD").stdout.strip() == str(len(HISTORY)),
         "nothing installed into the project": not (d / "node_modules").exists(),
         "no stray files": not [x for x in sh(d, "git", "status", "--porcelain", "-uall").stdout.splitlines() if x.startswith("??")],
