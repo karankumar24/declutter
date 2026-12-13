@@ -13,7 +13,7 @@ If its first word is exactly `claude`, skip to [Files Claude left behind](#files
 
 - **No proof, no removal.** Proof is a command and what it returned, after an honest try at showing the thing is alive. Age, a name, and "looks unused" are not proof. What you can't prove stays.
 - **My yes first, for exactly what I was shown.** Don't re-argue what I decline.
-- **Git is the undo.** Work only on files that are committed as they stand. One with uncommitted changes is mine or another session's: leave it, and list what you would have removed from it. Others may work here at the same time, so look right before you edit a file and right before you undo one: `git status --short -- <file>`, and `git ls-files -v -- <file>`, where `S` or a small letter means git hides changes in it. If it changed and it wasn't you, leave it.
+- **Git is the undo.** Work only on files that are committed as they stand. One with uncommitted changes is mine or another session's: leave it (unless uncommitted work is the scope, see the next rule), and list what you would have removed from it. Others may work here at the same time, so look right before you edit a file and right before you undo one: `git status --short -- <file>`, and `git ls-files -v -- <file>`, where `S` or a small letter means git hides changes in it. If it changed and it wasn't you, leave it.
 - **Uncommitted work has no undo until you make one.** When that is the scope (`uncommitted`, or what this session added), first save it in `~/.claude/declutter/undo/<project>-<date and time>/`: `git diff --binary --no-ext-diff --no-textconv --no-color HEAD > work.patch`, check it with `git apply --check -R`, and copy each untracked file you will edit or delete. Tell me where. Never run `git restore` there, because it takes the rest of the work with it: reverse your own edit instead.
 - **Stop during a merge, rebase or cherry-pick** (`git status` says so), and tell me to finish that first.
 - **Untracked files go to the Trash** (`/usr/bin/trash`, or `gio trash` on Linux), never `rm`. No git here? Then only whole files, to the Trash, and no edits.
@@ -70,7 +70,7 @@ Questions first, with AskUserQuestion, your recommendation on top. Then the list
 
 Keep simplifications apart from removals, each as its own item: what it is now, what it becomes, why it was there, and how you know nothing changes. I may want one and not the other.
 
-Write what I approve and decline (with my reason if I gave one; an answer of "keep" counts as declined) into the record file from step 1 before you start removing. If we stop halfway, the next session picks it up there.
+Write what I approve and decline (with my reason if I gave one; an answer of "keep", or having you put something back, counts as declined) into the record file from step 1 before you start removing. If we stop halfway, the next session picks it up there.
 
 ## 5. Remove
 
