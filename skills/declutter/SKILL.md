@@ -13,7 +13,7 @@ If its first word is exactly `claude`, skip to [Files Claude left behind](#files
 
 - **No proof, no removal.** Proof is a command and what it returned, after an honest try at showing the thing is alive. Age, a name, and "looks unused" are not proof. What you can't prove stays.
 - **My yes first, for exactly what I was shown.** Don't re-argue what I decline.
-- **Git is the undo.** Work only on files that are committed as they stand. One with uncommitted changes is mine or another session's: leave it (unless uncommitted work is the scope, see the next rule), and list what you would have removed from it. Others may work here at the same time, so look right before you edit a file and right before you undo one: `git status --short -- <file>`, and `git ls-files -v -- <file>`, where `S` or a small letter means git hides changes in it. If it changed and it wasn't you, leave it.
+- **Git is the undo.** Work only on files that are committed as they stand. One with uncommitted changes is mine or another session's: leave it (unless uncommitted work is the scope, see the next rule), and list what you would have removed from it. Others may work here at the same time, so look right before you edit a file and right before you undo one: `git status --short -- <file>`, and `git ls-files -v -- <file>`, where `S` or a small letter means git hides changes in it. Once you have edited a file, keep its `git hash-object <file>`: another value later means somebody else was there. If it changed and it wasn't you, leave it.
 - **Uncommitted work has no undo until you make one.** When that is the scope (`uncommitted`, or what this session added), first save it in `~/.claude/declutter/undo/<project>-<date and time>/`: `git diff --binary --no-ext-diff --no-textconv --no-color HEAD > work.patch`, check it with `git apply --check -R`, and copy each untracked file you will edit or delete. Tell me where. Never run `git restore` there, because it takes the rest of the work with it: reverse your own edit instead.
 - **Stop during a merge, rebase or cherry-pick** (`git status` says so), and tell me to finish that first.
 - **Untracked files go to the Trash** (`/usr/bin/trash`, or `gio trash` on Linux), never `rm`. No git here? Then only whole files, to the Trash, and no edits.
@@ -80,7 +80,7 @@ Removing a tracked file doesn't shrink the repo: its history keeps it. Don't pro
 
 ## 6. Finish
 
-What went, what stayed and why, the checks before and after in their own words, and how to undo it (`git restore <files>`, the saved work, or the Trash). If you saved an undo folder, offer to delete it once I'm happy. The record keeps what is pending and what I declined; delete the file only when it holds neither.
+What went, what stayed and why, the checks before and after in their own words, and how to undo it (`git restore <files>`, the saved work, or the Trash). Say where one file holds several items, because restoring it undoes them all. If you saved an undo folder, offer to delete it once I'm happy. The record keeps what is pending and what I declined; delete the file only when it holds neither.
 
 ## Files Claude left behind
 
