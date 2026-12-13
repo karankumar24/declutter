@@ -215,7 +215,65 @@ class Leftovers(unittest.TestCase):
         self.assertEqual(self.verdict("tmp")[0], "safe")
         chat = next((self.claude / "projects").glob("*/*.jsonl"))
         chat.write_text(chat.read_text() + '\n{"type":"user","message":{"role":"user","content":"render tmp/final-talk.mp4, the one I will send"}}')
-        self.assertIn("you named it in a chat", self.verdict("tmp")[1])
+        self.assertIn("you wrote about it in a chat", self.verdict("tmp")[1])
+
+    @mac
+    def test_every_way_you_can_say_you_want_it(self):
+        self.made("shots/hero-b.png")
+        chat = next((self.claude / "projects").glob("*/*.jsonl"))
+        calls, here = chat.read_text(), str(self.repo)
+        message = lambda text, **more: dict(type="user", cwd=here, message=dict(role="user", content=text), **more)  # noqa: E731
+        yours = {
+            "a message": message("use shots/hero-b.png, I will send it"),
+            "without its extension": message("hero-b is the one, keep it"),
+            "its folder": message("I send everything in shots/ to the client"),
+            "in parts": message([dict(type="text", text="keep hero-b.png")]),
+            "typed while it worked": dict(type="attachment", cwd=here, attachment=dict(type="queued_command", prompt="keep hero-b.png", origin=dict(kind="human"))),
+            "an answer": dict(type="user", cwd=here, message=dict(content=[dict(type="tool_result", tool_use_id="q", content="x")]), toolUseResult=dict(answers={"Which?": "hero-b.png"})),
+        }
+        not_yours = {
+            "a subagent's prompt": message("look at hero-b.png", isSidechain=True),
+            "a summary": message("made hero-b.png", isCompactSummary=True),
+            "a skill": message("hero-b.png", isMeta=True),
+            "another session": message("hero-b.png", origin=dict(kind="peer")),
+            "a background task": dict(type="attachment", cwd=here, attachment=dict(type="queued_command", prompt="hero-b.png", origin=dict(kind="task-notification"))),
+            "a reminder": message("<system-reminder>hero-b.png</system-reminder>go on"),
+            "another project": {**message("hero-b.png"), "cwd": "/elsewhere"},
+            "another word": message("the hero-b2 and shotsy/ ones, and /private/tmp/shots/x"),
+        }
+        for cases, verdict in ((yours, "ask"), (not_yours, "safe")):
+            for name, line in cases.items():
+                with self.subTest(name):
+                    chat.write_text(calls + "\n" + json.dumps(line, separators=(",", ":")))
+                    self.assertEqual(self.verdict("shots")[0], verdict, self.verdict("shots")[1])
+
+    @mac
+    def test_an_everyday_name_in_a_message_is_not_a_wish(self):
+        self.made("shots/home.png")
+        chat = next((self.claude / "projects").glob("*/*.jsonl"))
+        chat.write_text(chat.read_text() + "\n" + json.dumps(dict(type="user", cwd=str(self.repo), message=dict(content="fix the home page")), separators=(",", ":")))
+        self.assertEqual(self.verdict("shots")[0], "safe")
+
+    def test_exports_of_live_data_are_yours(self):
+        for command in ("crontab -l > tmp/old.txt", "pg_dump app > tmp/old.txt", "sqlite3 app.db .dump > tmp/old.txt", "mongoexport --out=tmp/old.txt", "psql app -c 'select 1' -o tmp/old.txt",
+                        "defaults read com.apple.dock > tmp/old.txt", "ssh srv 'sudo nginx -T' > tmp/old.txt", "gpg --output tmp/old.txt --decrypt x.gpg", "pass show x | tee tmp/old.txt",
+                        "cat ~/Desktop/a.txt | tee tmp/old.txt", "grep -c '>' tmp/old.txt", "echo 'a ; b > tmp/old.txt'"):
+            with self.subTest(command):
+                self.calls.clear()
+                self.put("tmp/old.txt")
+                self.said("Bash", 9, command=command)
+                self.assertEqual(self.verdict("tmp")[0], "ask")
+
+    @mac
+    def test_ordinary_commands_around_it_do_not_hide_the_proof(self):
+        for command in ("# don't worry\nnode shoot.mjs --out tmp/a.png", "cd 'x (1)/..' && node shoot.mjs --out \"tmp/a.png\"", "node -e 'a > b; c' > tmp/a.png", "git status && node shoot.mjs --out tmp/a.png", "rm -f tmp/b.png; node shoot.mjs --out tmp/a.png",
+                        "(cd sub && npm run build) && node shoot.mjs --out tmp/a.png", "python3 - > tmp/a.png <<EOF\nimport os; os.system('git log')\nEOF",
+                        "node shoot.mjs --out tmp/a.png 2>&1 && tail -5 log.txt"):
+            with self.subTest(command):
+                self.calls.clear()
+                self.put("tmp/a.png")
+                self.said("Bash", 9, command=command)
+                self.assertEqual(self.verdict("tmp")[0], "safe", self.verdict("tmp")[1])
 
     @mac
     def test_text_you_changed_before_accepting_it_is_yours(self):
@@ -332,6 +390,27 @@ class Leftovers(unittest.TestCase):
         f = self.put("a.txt2", "x")
         f.write_text("see hero-big.png", encoding="utf-16")
         self.assertEqual(self.verdict("tmp")[0], "ask")
+
+    @mac
+    def test_numbered_names_built_in_code(self):
+        self.made("film/frame-001.png")
+        self.assertEqual(self.verdict("film")[0], "ask")  # not ignored
+        (self.repo / ".git/info/exclude").write_text("film/*.png\n")
+        self.put("film/cut.py", "x = 1")
+        sh("git", "add", "film/cut.py", cwd=self.repo)
+        self.assertEqual(self.verdict("film/frame-001.png")[0], "safe")
+        for text in ('open(f"frame-{i}.png")', '"frame-{}.png".format(i)', '"frame-" + str(i) + ".png"', '"frame-#{i}.png"', "`frame-${i}.png`"):
+            with self.subTest(text):
+                f = self.put("cut2.rb", text)
+                self.assertEqual(self.verdict("film/frame-001.png")[0], "ask")
+                f.unlink()
+
+    def test_a_job_that_goes_to_the_project_first(self):
+        self.made("tmp/nightly-sync.py")
+        run = guard.run
+        for line in ("0 3 * * * cd ~/code/app && python3 tmp/nightly-sync.py", "0 3 * * * ~/code/app/tmp/nightly-sync.py", "0 3 * * * cd $HOME/code/app && sh run.sh ./tmp/nightly-sync.py"):
+            with mock.patch.object(guard, "run", lambda *a, **k: (line + "\n", True) if a[0] == "crontab" else run(*a, **k)):
+                self.assertEqual(self.verdict("tmp")[0], "keep", line)
 
     @mac
     def test_python_and_typescript_imports(self):
@@ -499,7 +578,7 @@ class Leftovers(unittest.TestCase):
 
     def test_secrets_by_more_names_and_by_content(self):
         for name in ("prod.env", "secrets.env", "apikey.txt", "apikeys.json", "api-keys", "aws-credentials", "passwords", "tokens", "mysecrets.txt", "vault.txt", "mnemonic.txt",
-                     "wg0.conf", "login.har", "session.jwt", "inbox.mbox", "raw.dng"):
+                     "wg0.conf", "2fa.txt", "logins.csv", "env.txt", "login.har", "session.jwt", "inbox.mbox", "raw.dng"):
             self.made(f"tmp/{name}")
         self.assertEqual(self.scan(), {})
         for text in ("x" * 9000 + "-----BEGIN RSA PRIVATE KEY-----", "key = AKIA" + "ABCD1234EFGH5678", "ghp_" + "a" * 36):

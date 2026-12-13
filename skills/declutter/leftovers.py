@@ -37,7 +37,7 @@ ROWS = 25            # rows printed per verdict without --all
 
 # Never offered, whatever the proof: secrets, settings, notes for the next session, databases, archives, and work files of creative apps.
 _SECRET = r"tokens?|secrets?|passwords?|passwd|credentials?|api[_-]?keys?|mnemonic|kubeconfig|service[_-]?account"  # by any name but a page's or picture's
-_MAYBE = r"recovery|seed|wallet|vault|cookies?|auth|keys?|backup"  # only as a data file: "backup.png" is a picture
+_MAYBE = r"recovery|seed|wallet|vault|cookies?|o?auth|keys?|backup|passphrase|logins?|2fa|totp|pins?|env|private"  # only as a data file: "backup.png" is a picture
 PROTECTED = re.compile(
     r"(?:^|/)(?:\.env[^/]*|[^/]*\.env|\.dev\.vars|\.mcp\.json|\.(?:npmrc|netrc|pypirc|htpasswd|pgpass|envrc|direnv|git|claude|vscode|idea|husky|githooks|sweep-keep)"
     r"|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*(?:deploy|private|secret|signing)[_-]?key[^/]*|AuthKey_[^/]*|[^/]*secrets(?:\.[^/]*)?|wg\d+\.conf"
@@ -57,9 +57,14 @@ BUILDS = {"dist", "build", "out", "output", "target", "vendor", "coverage", ".ca
 # have read it, waited for it, copied it or changed it in place.
 OUTPUT_FLAGS = {"-o", "--out", "--output", "--outfile", "--out-file", "--output-file", "--outputfile", "--screenshot"}
 READERS = {"grep", "egrep", "rg", "ls", "find", "ssh", "ps", "set", "open", "optipng", "exiftool"}  # "-o" means something else there
-BRINGS = re.compile(r"(?:^|[\s;&|(`'\"/])(?:cp|mv|ln|install|rsync|ditto|scp|pbpaste|unzip|tar|gunzip|gzip|zcat|7z|rclone|curl|wget|aws|gsutil|gcloud|kubectl|dd|sort|base64"
-                    r"|openssl|ssh-keygen|yt-dlp|git|gh|op|security|osascript|screencapture|rm|rmdir|trash|unlink)(?=\s|$)|\bvercel\s+env\b"
-                    r"|\bcat\s+[^<>|;&\n]*[^<>|;&\s]\s*>|(?:^|\s)(?:perl|sed|ruby)\s[^|;]*-\w*i|shutil|copyfile", re.I)
+# Commands whose output is something of yours: a copy, a download, an export of live data. Checked for the command that writes the file.
+BRINGS = re.compile(r"(?:^|[\s;&|(`'\"/])(?:cp|mv|ln|install|rsync|ditto|scp|sftp|ssh|pbpaste|unzip|tar|gunzip|gzip|zcat|7z|rclone|curl|wget|aws|gsutil|gcloud|kubectl|dd|sort"
+                    r"|base64|openssl|gpg|age|sops|pass|ssh-keygen|yt-dlp|youtube-dl|git|gh|op|security|osascript|screencapture|crontab|defaults|printenv|pg_dump|psql|mysqldump|mysql"
+                    r"|sqlite3|mongoexport|mongodump|redis-cli|head|tail)(?=\s|$)|\bvercel\s+env\b|\bcat\s+[^<>|;&\n]*[^<>|;&\s]\s*>|(?:^|\s)(?:perl|sed|ruby)\s[^|;]*-\w*i"
+                    r"|shutil|copyfile", re.I)
+QUOTED = str.maketrans({c: chr(0xE000 + i) for i, c in enumerate("<>|;&()")})  # in quotes these are not operators, but part of a name
+UNQUOTED = {v: chr(k) for k, v in ((k, ord(v)) for k, v in QUOTED.items())}
+DELETES = {"rm", "rmdir", "trash", "unlink", "mv"}
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?\n\s*\2(?=\n|$)", re.S)
 YOURS = re.compile(r"^(?:IMG|DSC|DSCN|PXL|MVI|GOPR|VID)[_-]?\d|^(?:Screenshot|Screen Shot|Screen Recording|Photo|Scan|WhatsApp) |^CleanShot ", re.I)  # named by a camera or the Mac
 
@@ -140,26 +145,36 @@ def files_in(full):
     return [full] if not os.path.isdir(full) else [os.path.join(d, n) for d, _, names in os.walk(full) for n in names if n != ".DS_Store"]
 
 
+def shell_words(command):
+    """A command as words and operators, without the text of heredocs, or None when it cannot be read for certain."""
+    text = HEREDOC.sub(r" \3", command).replace("\\\n", " ")
+    text = re.sub(r"'[^']*'|\"[^\"]*\"", lambda m: m[0].translate(QUOTED), text)
+    for attempt in (text, re.sub(r"(?m)(^|\s)#.*$", "", text)):  # an apostrophe in a comment looks like an open quote
+        lexer = shlex.shlex(attempt.replace("\n", " ; "), posix=True, punctuation_chars=True)
+        lexer.whitespace_split, lexer.commenters = True, ""
+        try:
+            return list(lexer)
+        except ValueError:
+            continue
+    return None
+
+
 def outputs(command, cwd):
     """Full paths a command writes, for those it does not also name before or beside that. Follows a plain "cd". Anything that cannot
     be read for certain (variables, patterns, loops) gives nothing."""
-    if BRINGS.search(command):
+    words = shell_words(command)
+    if words is None:
         return set()
-    lexer = shlex.shlex(HEREDOC.sub(r" \3", command).replace("\n", " ; "), posix=True, punctuation_chars=True)
-    lexer.whitespace_split, lexer.commenters = True, ""
-    try:
-        words = list(lexer)
-    except ValueError:
-        return set()
-    out, seen, at, i = set(), [], cwd, 0
+    out, seen, gone, at, around, pipe, i = {}, set(), set(), cwd, [], [], 0  # out: {path: what went into it}
     while i < len(words):
         end = next((j for j in range(i, len(words)) if set(words[j]) <= set(";&|()")), len(words))
-        part, i = words[i:end], end + 1
+        part, operator, i = words[i:end], words[end] if end < len(words) else ";", end + 1
+        pipe.append(part)
         if part[:1] == ["cd"]:
             if len(part) != 2 or re.search(r"[$*?`{]|^-", part[1]):
-                return out
-            at = os.path.join(at, os.path.expanduser(part[1]))
-            continue
+                return set(out) - gone
+            at = os.path.join(at, os.path.expanduser(part[1].translate(UNQUOTED)))
+            part = []
         targets, rest, k = [], [], 0
         program = os.path.basename(part[0]) if part else ""
         while k < len(part):
@@ -174,19 +189,62 @@ def outputs(command, cwd):
             else:
                 rest.append(value if eq else part[k])
             k += 1
-        full = lambda w: same_name(os.path.realpath(os.path.join(at, os.path.expanduser(w))))  # noqa: E731
-        seen += [full(w) for w in rest if w]
-        sources = {os.path.basename(w) for w in seen}  # "head x/a.png > y/a.png" is a copy
-        out |= {f for f in (full(t) for t in targets if t and not re.search(r"[$*?`{]", t)) if os.path.basename(f) not in sources}
-    return out
+        full = lambda w: same_name(os.path.realpath(os.path.join(at, os.path.expanduser(w.translate(UNQUOTED)))))  # noqa: E731
+        named = {full(w) for w in rest if w}
+        if program in DELETES:
+            gone |= {p for p, made_from in out.items() if made_from & named}  # its source is deleted, so this may be the only copy
+        seen |= named
+        copied = program == "tee" and len(pipe) > 1 and pipe[-2][:1] == ["cat"] and len(pipe[-2]) > 1
+        if not copied and not any(BRINGS.search(" ".join(p).translate(UNQUOTED)) for p in pipe):
+            sources = {os.path.basename(w) for w in seen}  # "x/a.png > y/a.png" is a copy
+            for path in (full(t) for t in targets if t and not re.search(r"[$*?`{]", t)):
+                if os.path.basename(path) not in sources:
+                    out[path] = set(seen)
+        if operator not in ("|", "|&"):
+            pipe = []
+        for c in operator:
+            if c == "(":
+                around.append(at)
+            elif c == ")" and around:
+                at = around.pop()
+    return set(out) - gone
+
+
+def said_by_owner(d):
+    """What the owner typed in one line of a chat: a message, one typed while Claude was working, or an answer to a question. Not what
+    other sessions, Claude's own summaries, skills or subagent prompts put in the same place."""
+    if d.get("isSidechain") or d.get("isMeta") or d.get("isCompactSummary"):
+        return ""
+    queued = d.get("attachment") if isinstance(d.get("attachment"), dict) else {}
+    origin = queued.get("origin") or d.get("origin") or {}
+    if isinstance(origin, dict) and origin.get("kind", "human") != "human":
+        return ""
+    if queued.get("type") == "queued_command":
+        said = queued.get("prompt")
+    elif d.get("type") == "user":
+        said = (d.get("message") or {}).get("content")
+    else:
+        return ""
+    result = d.get("toolUseResult")
+    answers = result.get("answers") if isinstance(result, dict) else None
+    texts = [said] if isinstance(said, str) else [b.get("text") for b in said or () if isinstance(b, dict) and b.get("type") == "text"]
+    texts += answers.values() if isinstance(answers, dict) else ()
+    return re.sub(r"<system-reminder>.*?</system-reminder>", " ", "\n".join(str(t) for t in texts if t), flags=re.S)
 
 
 class Calls:
     """Claude's tool calls that name any of these files, each with when it started and ended, and the files the owner named. A chat
     also holds listings of files Claude only saw, so nothing but calls counts, and a call that failed or was refused made nothing."""
 
-    def __init__(self, names):
-        self.wrote, self.made, self.named, self.spoken = {}, {}, {}, set()  # by path, by path, by file name, file names
+    def __init__(self, names, folders=()):
+        self.wrote, self.made, self.named = {}, {}, {}  # by path, by path, by file name
+        self.spoken = {}  # what the owner wrote about: {file name, its name without extension, or "folder/": folders they were in}
+        self.stems = {}
+        for n in {same_name(n) for n in names if n}:
+            stem = os.path.splitext(n)[0]
+            if stem != n and (len(stem) > 7 or re.search(r"[\d_ -]", stem)) and len(stem) > 2:  # "home" for home.png is everyday speech
+                self.stems.setdefault(stem, n)
+        self.folders = {same_name(f) for f in folders}
         self.names = {same_name(n) for n in names if n}
         self.spaced = [n for n in self.names if len(self.words(n)) > 1]
         root = claude_dir() / "projects"
@@ -228,9 +286,25 @@ class Calls:
                 call = waiting.pop(b.get("tool_use_id"), None)
                 if call and not b.get("is_error"):
                     self._keep(*call, when, b, d.get("toolUseResult"))
-        elif b'"type":"user"' in line:
-            said = json.loads(line)["message"]["content"]
-            self.spoken |= self.mentioned(said if isinstance(said, str) else " ".join(b.get("text", "") for b in said if isinstance(b, dict)))
+        if b'"type":"user"' in line or b'"queued_command"' in line:
+            d = json.loads(line)
+            self._heard(said_by_owner(d), d.get("cwd") or "/")
+
+    def _heard(self, text, cwd):
+        if not text:
+            return
+        low = re.sub(r"(?<![\w.~-])/(?:private/)?(?:tmp|var)/\S*", " ", same_name(text))  # the system's own tmp is not the project's
+        words = set(re.findall(r"[^\s/'\"`=;|&()<>{},:!?]+", low))
+        words |= {w.strip(".") for w in words}
+        found = self.mentioned(low) | {n for stem, n in self.stems.items() if stem in words or (" " in stem and stem in low)}
+        found |= {f"{f}/" for f in self.folders.intersection(re.findall(r"([^\s/'\"`(]+)/", low) + re.findall(r"/([^\s/'\"`.,;:!?)]+)", low))}
+        for x in found:
+            self.spoken.setdefault(x, set()).add(cwd)
+
+    def asked_about(self, full, repo):
+        """Whether the owner named this file, or a folder it is in, while working in this project."""
+        names = [same_name(os.path.basename(full)), *(f"{same_name(p)}/" for p in Path(os.path.relpath(full, repo)).parts[:-1])]
+        return any(inside(c, repo) or inside(repo, c) for n in names for c in self.spoken.get(n, ()))
 
     @staticmethod
     def _blocks(line, kind):
@@ -289,8 +363,8 @@ class Maker:
         if created:
             if not any(during(changed, s, e) for s, e in created):  # even a later edit by Claude may sit on top of one by you
                 return False, "Claude made it, but it was changed later, maybe by you"
-            if name in self.calls.spoken:
-                return False, "Claude made it, and you named it in a chat, so you may want to keep it"
+            if self.calls.asked_about(full, self.repo):
+                return False, "Claude made it, and you wrote about it in a chat, so you may want to keep it"
             return True, f"Claude made it on {time.strftime('%b %-d', time.localtime(created[-1][0]))}"
         if any(during(born, s, e) for s, e in runs):
             return False, "it appeared while a command of Claude's that names it ran, but nothing shows that command made it, so it may be yours"
@@ -340,7 +414,7 @@ class Mentions:
     def __init__(self, g, repo, units):
         self.g, self.repo, self.unread, self.opaque, self.unsearched = g, repo, [], None, 0
         self.full, self.loose, self.around, self.short = {}, {}, {}, {}  # word: items. Whole names; without extension; folders above; tiny ones
-        self.folders = {}  # "shots/" and "/shots"
+        self.folders, self.numbered = {}, {}  # "shots/" and "/shots"; "frame-" for frame-001.png
         self.hits = {rel: {} for rel in units}  # item: {file that names it: (kind of file, whether it was the whole name)}
         for rel in units:
             self._spell(rel)
@@ -348,13 +422,14 @@ class Mentions:
         self.spaced = any(" " in w for w in self.full)
         # Most files hold none of these. Words that share an ending or a beginning are skipped together when a text does not have that.
         self.groups = []
-        for words, key, kind in ((self.full, lambda w: os.path.splitext(w)[1], "whole"), (self.folders, lambda w: w[:4], "folder"),
+        for words, key, kind in ((self.full, lambda w: os.path.splitext(w)[1], "whole"), (self.folders, lambda w: w[:4], "folder"), (self.numbered, lambda w: w[:4], "numbered"),
                                  ({w: r for ws in (self.loose, self.around) for w, r in ws.items() if w not in self.plain}, lambda w: w[:4], "odd")):
             together = {}
             for w in words:
                 together.setdefault(key(w), []).append(w)
             self.groups += [(k, ws, kind) for k, ws in together.items()]
         self.names = sorted({(n, rel) for rel in units for n in self._files(rel)})
+        self.every_name = "\n".join(n for n, _ in self.names)
         for path, kind in self._files_to_read():
             try:
                 for text in self.read(path):
@@ -386,6 +461,9 @@ class Mentions:
             add(self.loose, name)
             add(self.loose, os.path.splitext(name)[0])
             add(self.loose, name.split(".")[0])  # types.d.ts
+            before = re.match(r"(.{3,}?)\d+$", os.path.splitext(name)[0])
+            if before:
+                add(self.numbered, before[1])
             add(self.full if len(name) > 6 else self.loose, re.sub(r"@\dx(?=\.)", "", name))  # logo@2x.png
         if folder:
             for x in (f"{os.path.basename(rel)}/", f"/{os.path.basename(rel)}"):
@@ -451,6 +529,8 @@ class Mentions:
                 self._hit(self.full[word], path, kind, True)
             elif how == "folder" and kind != "other memory":  # "/tmp" in another project's notes is another folder
                 self._hit(self.folders[word], path, kind, True)
+            elif how == "numbered" and re.search(re.escape(word) + r"['\"`{%$#*]", text):  # "frame-" + str(n)
+                self._hit(self.numbered[word], path, kind, False)
         for word, rels in self.loose.items():
             if alone(word):
                 self._hit(rels, path, kind, False)
@@ -461,12 +541,12 @@ class Mentions:
             for word in set(re.findall(r"/([^\s/'\"`]{1,2})(?=['\"`\s.,;)]|$)", text)) & self.short.keys():
                 self._hit(self.short[word], path, kind, False)
         patterns, end = set(), r"[\s'\"`(),;=]"
-        for m in re.finditer(r"\*|%\d*[sdi]|\$\{", text):
+        for m in re.finditer(r"\*|%\d*[sdi]|[$#]?\{[^\s{}]{0,40}\}", text):
             before, after = re.split(end, text[max(0, m.start() - 100):m.start()])[-1], re.split(end, text[m.start():m.start() + 100], maxsplit=1)[0]
             patterns.add(before + after)
         for pattern in patterns:
-            last = re.sub(r"%\d*[sdi]|\$\{[^}]*\}?", "*", pattern).rsplit("/", 1)[-1]
-            if len(re.sub(r"\*|\.\w+$", "", last)) > 2:  # "*.png" alone could mean any picture
+            last = re.sub(r"%\d*[sdi]|[$#]?\{[^}]*\}?", "*", pattern).rsplit("/", 1)[-1]
+            if len(re.sub(r"\*|\.\w+$", "", last)) > 2 and all(x in self.every_name for x in last.split("*")):  # "*.png" alone could mean any picture
                 self._hit({rel for name, rel in self.names if fnmatch.fnmatchcase(name, last.replace("[", "[[]"))}, path, kind, False)
 
     def _hit(self, rels, path, kind, whole):
@@ -553,8 +633,9 @@ def look(folders):
                 passed_over += count
             except (OSError, RuntimeError) as e:
                 g.unchecked.append(f"{short(repo)} ({e})")
-    calls = Calls(n for repo, units in wanted.items() for rel in units if os.path.basename(rel) not in PACKAGES | CACHES | BUILDS
-                  for n in (os.path.basename(rel), *(map(os.path.basename, files_in(os.path.join(repo, rel))))))
+    worth = [(repo, rel) for repo, units in wanted.items() for rel in units if os.path.basename(rel) not in PACKAGES | CACHES | BUILDS]
+    calls = Calls([n for repo, rel in worth for n in (os.path.basename(rel), *map(os.path.basename, files_in(os.path.join(repo, rel))))],
+                  {part for _, rel in worth for part in Path(rel).parts})
     for repo, units in wanted.items():
         try:
             rows += find(g, repo, units, calls)
@@ -598,6 +679,8 @@ def find(g, repo, units, calls):
             hard.append("a git repo is inside")
         if live is None or any(same_name(n) in live for n in (name, *(map(os.path.basename, files_in(full)) if not rebuilt else ()))):
             hard.append("a running session talks about it")
+        if g.scheduled(full, repo) and not any("starts by itself" in w for w in hard):
+            hard.append("something that starts by itself (a login item or a cron job) uses it")
         if any(rel in c and inside(g.cwds.get(p, "/"), repo) for p, c in g.commands):
             hard.append("a running program was started with it")
         if rebuilt:
