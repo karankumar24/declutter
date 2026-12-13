@@ -1,28 +1,93 @@
 ---
 name: declutter
-description: Clears out whatever a scope no longer needs (dead code, unused files and packages, stale docs and comments, needless complexity), and deletes nothing until you say so
+description: Clears out what a scope no longer needs (dead code, unused files and packages, stale docs and comments) and simplifies what is more complicated than its job, or clears files Claude left behind in projects. Proves each change is safe and touches nothing until you say so.
 disable-model-invocation: true
-argument-hint: "a path, the repo, a feature, uncommitted, branch; empty means this session"
+argument-hint: "a path, the repo, a feature, uncommitted, branch, or claude (files Claude left behind); empty means this session"
 ---
 
-Goal: the scope in `$ARGUMENTS` ends up holding only what it needs: no dead code, unused files or packages, stale docs or comments, jargon, redundancy or needless complexity, and the project still works.
+Leave `$ARGUMENTS` holding only what it needs, with the project working exactly as before.
 
-**Scope first.** Work out what I meant: empty is what this session added (if it changed nothing yet, ask what to look at); `repo`, `uncommitted`, `branch` (diff vs the repo's default branch, from `git symbolic-ref refs/remotes/origin/HEAD`, else `main` or `master`), a path or glob resolve directly; for a feature or subsystem, find it in the repo. Tell me the concrete paths or git range, the file count, what's out of scope, and how much is uncommitted (only a backup can recover that), then wait. If my words allow a narrow and a wide reading, take the narrow one and mention the wide one. Never change anything outside the scope; you can name a problem out there in one line at the end.
+If its first word is exactly `claude`, skip to [Files Claude left behind](#files-claude-left-behind).
 
-**Big scopes:** over ~40 files, survey first (counts and categories, no file list), let me narrow, then read deeply. Read-only subagents are fine; only you remove things. For `repo` scope, the survey covers all of these, shown as a table with the command and count for each (say SKIPPED and why if one can't run):
-1. code the app never reaches from its entry points
-2. exports used only by tests or nothing
-3. settings the code reads that no deployed environment sets (names, never values)
-4. stored fields nothing reads, or reads only to refill their own edit form
-5. packages listed but never imported
-6. scripts, pages, assets or workflows nothing points to
-7. docs and comments naming things that no longer exist
-8. ignored or duplicate local files that are stale leftovers (not ones a tool regenerates; prove what writes it)
+## Rules that hold throughout
 
-**Prove before proposing.** Show the command and what it returned for every candidate, and try to prove it's still alive first: dynamic imports, config references, string-built paths, callers outside the repo, mentions only in docs or scripts. Can't prove it dead, it stays. No callers *yet* means unfinished: ask. Switched off everywhere, or saved but never read: ask. Outside this session's own work, anything that looks deliberate (a shim, a flag, a guard, a duplicate helper) is a question, not a candidate, and age alone is never evidence.
+- **No proof, no removal.** Proof is a command and what it returned, after an honest try at showing the thing is alive. Age, a name, and "looks unused" are not proof. What you can't prove stays.
+- **My yes first, for exactly what I was shown.** Don't re-argue what I decline.
+- **Git is the undo.** Work only on files that are committed as they stand. One with uncommitted changes is mine or another session's: leave it (unless uncommitted work is the scope, see the next rule), and list what you would have removed from it. Others may work here at the same time, so look right before you edit a file and right before you undo one: `git status --short -- <file>`, and `git ls-files -v -- <file>`, where `S` or a small letter means git hides changes in it. Once you have edited a file, keep its `git hash-object <file>`: another value later means somebody else was there. If it changed and it wasn't you, leave it.
+- **Uncommitted work has no undo until you make one.** When that is the scope (`uncommitted`, or what this session added), first save it in `~/.claude/declutter/undo/<project>-<date and time>/`: `git -c diff.noprefix=false diff --binary --no-ext-diff --no-textconv --no-color HEAD > work.patch`, check it with `git apply --check -R`, and copy each untracked file you will edit or delete. Tell me where. Never run `git restore` there, because it takes the rest of the work with it: reverse your own edit instead.
+- **Stop during a merge, rebase or cherry-pick** (`git status` says so), and tell me to finish that first.
+- **Untracked files go to the Trash** (`/usr/bin/trash`, or `gio trash` on Linux), never `rm`. No git here? Then only whole files, to the Trash, and no edits.
+- **Nothing outside the scope changes.** A problem you notice out there gets one line at the end.
+- **Never commit, push or install tools into the project.**
 
-**Ask, then wait for a go.** Ask what you're unsure about with your question tool (AskUserQuestion in Claude Code), recommendation first. Then show the list, most certain first, each with its proof, in batches small enough to actually read. Remove exactly what I approve and don't re-argue the rest.
+## 1. Scope
 
-**Remove carefully.** Before you delete or edit a file, copy the original to `~/.claude/declutter-backups/<repo>/<timestamp>/` with relative paths kept, and tell me the folder. Remove packages with the project's package manager so the lockfile stays in sync. Rewrite stale docs to match the code. Afterwards run the project's own typecheck, lint and the targeted tests for what you touched; not the whole test suite unless I ask, because on a big project that is slow and heavy. If something breaks, put it back. Never commit.
+Empty: what this session added. `uncommitted`, `branch` (against `git symbolic-ref refs/remotes/origin/HEAD`, else main or master), `repo`, a path or a glob: take them literally. `uncommitted` and `branch` mean the changed lines, not the whole files they are in. A feature in words: find its files. If my words could mean a little or a lot, take the little and name the other.
 
-**Finish** with what went, what stayed and why, where the copies are, and the real output of the checks you ran. When in doubt, keep it and flag it.
+Say in two or three lines what's in, what's out and how many files. Wait for me only if you had to guess, or if it's over about 40 files; then show counts per category first and let me narrow.
+
+Read `~/.claude/declutter/<absolute repo path, every / as ->.md` (so it starts with a `-`) if it exists. Things I approved that were never done come first (prove them again, then ask again). Don't bring back what I declined unless the facts changed.
+
+## 2. Baseline
+
+Run the project's own type check, linter and the tests for this scope before touching anything, and keep the result. Read each script first: one that changes files (`eslint --fix`, a formatter, a generator, updated snapshots) you run without that part, and both `git status --short` and `git diff HEAD | git hash-object --stdin` must read the same afterwards. What already fails is not yours to explain later. A check that can't run is not a pass: say so. If none can, propose only what you can prove by reading.
+
+## 3. Find and prove
+
+Look for code no entry point reaches, exports nothing uses, unused packages, settings nothing sets or reads, stored fields nothing reads, scripts, assets and workflows nothing points to, docs and comments that describe what's gone. Then look at what's alive but more complicated than its job: see [Needless complexity](#needless-complexity).
+
+**A mention is not a use.** Docs, comments and tests that only describe dead code don't keep it alive: if a feature and its docs only point at each other, propose both as one item. A note that someone outside still uses it does keep it.
+
+Let a tool built for the language find candidates, then try to save each one. Read [references/proof.md](references/proof.md) for which tool, what it can't see, and the places code hides from a search. A tool's report is a lead, never the proof.
+
+For a big scope, read-only subagents can survey parts in parallel. Give them the proof rules, and check their claims yourself before showing me.
+
+**Dead or unfinished?** Ask only when something points to unfinished: a note or handoff says it's next, or `git log -S<name>` shows a recent commit, separate from the project's first import, that added it without a caller. Otherwise code with no caller is a candidate, whether it lost one or never had one. Also questions: code only its own tests use, a flag that's off everywhere, data saved but never read, public names nothing in this repo uses (one question for all of them), and anything that looks deliberate, like a shim, a guard or a duplicate with a reason. When a commit or comment already gives a reason that holds, don't ask: it stays.
+
+### Needless complexity
+
+Code can be in use and still carry weight nobody needs: layers that only pass things on, room for a second case that never came, options with one value, the same fact kept twice. Judge it as the best engineer on the team would, by what the code has to do, not by how it looks. Read [references/complexity.md](references/complexity.md) before you propose or rule out any of it. In short:
+
+- **First learn why it's there:** `git log -S`, blame and the commit message, not only the code. If the reason still holds, it stays, however odd it looks.
+- **Simpler means less to know,** not fewer lines. Clever and short is not simpler than plain and long.
+- **The proof is different.** This code runs, so show every caller gets the same results, errors and order. Where no test covers that, compare before and after with a check in your scratchpad.
+- **Be wary of what guards against rare things:** retries, locks, checks on outside data, fixed orders, odd rounding, old clients. It looks overbuilt until the day it's needed.
+- **Found nothing worth it? Say so.** Don't fill the list with taste.
+
+## 4. Ask
+
+Questions first, with AskUserQuestion, your recommendation on top. Then the list, most certain first, in batches I can actually read:
+
+```
+1. src/billing/legacy-invoice.ts (212 lines): nothing imports it.
+   git grep -n --untracked "legacy-invoice" → only itself, also in ignored files and on the other 3 branches; no dynamic import builds
+   that path; not in package.json exports
+2. src/billing/ReportFactory.ts (64 lines) and ReportBase.ts (31): one report type, made in one place.
+   Now: caller → factory → base class → PdfReport. After: caller → PdfReport. Two files less to open.
+   Why it was there: 4f1c2aa "prepare for CSV reports". None came in two years.
+   Same behaviour: 3 callers, all pass the same arguments; 6 tests cover it
+```
+
+Keep simplifications apart from removals, each as its own item: what it is now, what it becomes, why it was there, and how you know nothing changes. I may want one and not the other.
+
+Write what I approve and decline (with my reason if I gave one; an answer of "keep", or having you put something back, counts as declined) into the record file from step 1 before you start removing. If we stop halfway, the next session picks it up there.
+
+## 5. Remove
+
+In small batches, each leaving the project working: dead code first, then what only that code used, then simplifications one at a time, then docs. Delete tracked files plainly, without staging, so `git restore <file>` brings them back; in a scope of uncommitted work the undo folder is what brings them back. Remove a package from the manifest and the lockfile without installing anything: `npm uninstall --package-lock-only --ignore-scripts` (in a workspace add `-w <name>`), `uv remove --no-sync`, or edit the manifest and run `pnpm install --lockfile-only` or, from Yarn 2 on, `yarn install --mode=update-lockfile`. With Yarn 1 or no lockfile, only edit the manifest. Look whether it really went. The checks can't miss a package that is still installed, so move its folder out of `node_modules` (or `.venv`) while they run, then put it back. Tell me to run a normal install afterwards, and again if I undo it. Leave no `node_modules` or caches that weren't there before. Rewrite a stale doc to match the code instead of deleting the parts people need. After each batch run the baseline checks again. If something new fails, undo that batch's own edits (not the whole file, if an earlier batch touched it too) and move it to "stayed".
+
+Removing a tracked file doesn't shrink the repo: its history keeps it. Don't promise disk space for it.
+
+## 6. Finish
+
+What went, what stayed and why, the checks before and after in their own words, and how to undo it (`git restore <files>`, the saved work, or the Trash). Say where one file holds several items, because restoring it undoes them all. If you saved an undo folder, offer to delete it once I'm happy. The record keeps what is pending and what I declined; delete the file only when it holds neither.
+
+## Files Claude left behind
+
+Screenshots, test renders, reports, old builds and one-off scripts that earlier sessions left in projects. Git ignores most of them, so they pile up unseen. `L` is `python3 -I "${CLAUDE_SKILL_DIR}/leftovers.py"`; it finds, proves and moves. Don't read its source, and don't move or delete these yourself.
+
+1. `L scan`, or `L scan <folder>` if I named one. It skips projects another session is working in.
+2. Show me one list: what it is, size, why it can go. "Safe" means git ignores it, Claude made it and nothing in the project mentions it. For "ask" items open the file that mentions it, or the thing itself, and tell me what you found. If it might be mine, say so. Pass on any "Skipped" and "COULD NOT CHECK" lines. Then ask once: the safe ones as one option, the rest grouped by what they are, at most 4 options. Nothing found: say so and stop.
+3. `L clean ID ...` with exactly what I picked (`leftovers:safe` is every safe one the scan printed). It proves each again and moves it to the Trash. Report anything that came back NOT DONE; don't work around it. If I ask later where something went, `~/.claude/declutter/log.jsonl` has the old path of everything it moved.
+
+Running programs, worktrees, scratchpads and old chats are the sweep skill's job.
