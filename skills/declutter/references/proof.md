@@ -26,7 +26,7 @@ Run them without adding them to the project. Read the project's own config for t
 
 | Language | Run | It can't see |
 |---|---|---|
-| JS, TS | `npx --yes knip --no-progress` (files, exports, packages) | entry points it wasn't told about (everything under a missed one looks dead), computed imports. Never use `--fix` |
+| JS, TS | `npx --yes knip --no-progress` (files, exports, packages) | entry points it wasn't told about (everything under a missed one looks dead), computed imports. It leaves out what the entry file exports unless you add `--include-entry-exports`. Never use `--fix` |
 | Python | `uvx vulture <src>` for code, `uvx ruff check --select F401,F841` for imports and variables | `getattr`, framework hooks, `__init__.py` re-exports. vulture gives unused functions and classes 60%, so a higher `--min-confidence` hides them; expect false alarms |
 | Python packages | `deptry .`, only inside the project's own environment | packages used only as plugins or commands |
 | Go | `go run golang.org/x/tools/cmd/deadcode@latest ./...`, then again with `-test`: what only the first lists is used by tests alone | libraries (it starts from `main`), other build tags |

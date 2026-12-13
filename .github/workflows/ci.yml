@@ -33,10 +33,12 @@ jobs:
         run: |
           ${{ matrix.python }} --version
           ${{ matrix.python }} -I tests/test_leftovers.py
-      - name: The trap project builds, and passes its own "must stay" checks before anyone touches it
+      - name: Both test projects build, and pass their own "must stay" checks before anyone touches them
         run: |
-          ${{ matrix.python }} evals/trap_project.py make "$RUNNER_TEMP/shopkit"
-          ${{ matrix.python }} evals/trap_project.py grade "$RUNNER_TEMP/shopkit"
+          for project in trap complexity; do
+            ${{ matrix.python }} evals/${project}_project.py make "$RUNNER_TEMP/$project"
+            ${{ matrix.python }} evals/${project}_project.py grade "$RUNNER_TEMP/$project"
+          done
       - name: Manifests parse
         run: ${{ matrix.python }} -c "import json; [json.load(open(p)) for p in ('.claude-plugin/marketplace.json', '.claude-plugin/plugin.json')]"
   same-guard:

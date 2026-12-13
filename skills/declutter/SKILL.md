@@ -1,6 +1,6 @@
 ---
 name: declutter
-description: Clears out what a scope no longer needs (dead code, unused files and packages, stale docs and comments, needless complexity), or files Claude left behind in projects. Proves each thing is unused and deletes nothing until you say so.
+description: Clears out what a scope no longer needs (dead code, unused files and packages, stale docs and comments) and simplifies what is more complicated than its job, or clears files Claude left behind in projects. Proves each change is safe and touches nothing until you say so.
 disable-model-invocation: true
 argument-hint: "a path, the repo, a feature, uncommitted, branch, or claude (files Claude left behind); empty means this session"
 ---
@@ -23,7 +23,7 @@ Empty: what this session added. `uncommitted`, `branch` (against `git symbolic-r
 
 Say in two or three lines what's in, what's out and how many files. Wait for me only if you had to guess, or if it's over about 40 files; then show counts per category first and let me narrow.
 
-Read `~/.claude/declutter/<absolute repo path with / as ->.md` if it exists. Things I approved that were never done come first (prove them again, then ask again). Don't bring back what I declined unless the facts changed.
+Read `~/.claude/declutter/<absolute repo path, every / as ->.md` (so it starts with a `-`) if it exists. Things I approved that were never done come first (prove them again, then ask again). Don't bring back what I declined unless the facts changed.
 
 ## 2. Baseline
 
@@ -31,7 +31,7 @@ Run the project's own type check, linter and the tests for this scope before tou
 
 ## 3. Find and prove
 
-Look for code no entry point reaches, exports nothing uses, unused packages, settings nothing sets or reads, stored fields nothing reads, scripts, assets and workflows nothing points to, docs and comments that describe what's gone, and the same thing written twice.
+Look for code no entry point reaches, exports nothing uses, unused packages, settings nothing sets or reads, stored fields nothing reads, scripts, assets and workflows nothing points to, docs and comments that describe what's gone. Then look at what's alive but more complicated than its job: see [Needless complexity](#needless-complexity).
 
 **A mention is not a use.** Docs, comments and tests that only describe dead code don't keep it alive: if a feature and its docs only point at each other, propose both as one item. A note that someone outside still uses it does keep it.
 
@@ -39,7 +39,17 @@ Let a tool built for the language find candidates, then try to save each one. Re
 
 For a big scope, read-only subagents can survey parts in parallel. Give them the proof rules, and check their claims yourself before showing me.
 
-**Dead or unfinished?** Ask only when something points to unfinished: a note or handoff says it's next, or `git log -S<name>` shows a recent commit, separate from the project's first import, that added it without a caller. Otherwise code with no caller is a candidate, whether it lost one or never had one. Also questions: code only its own tests use, a flag that's off everywhere, data saved but never read, anything public that code outside this repo could use, and anything that looks deliberate, like a shim, a guard or a duplicate with a reason.
+**Dead or unfinished?** Ask only when something points to unfinished: a note or handoff says it's next, or `git log -S<name>` shows a recent commit, separate from the project's first import, that added it without a caller. Otherwise code with no caller is a candidate, whether it lost one or never had one. Also questions: code only its own tests use, a flag that's off everywhere, data saved but never read, public names nothing in this repo uses (one question for all of them), and anything that looks deliberate, like a shim, a guard or a duplicate with a reason. When a commit or comment already gives a reason that holds, don't ask: it stays.
+
+### Needless complexity
+
+Code can be in use and still carry weight nobody needs: layers that only pass things on, room for a second case that never came, options with one value, the same fact kept twice. Judge it as the best engineer on the team would, by what the code has to do, not by how it looks. Read [references/complexity.md](references/complexity.md) before you propose or rule out any of it. In short:
+
+- **First learn why it's there:** `git log -S`, blame and the commit message, not only the code. If the reason still holds, it stays, however odd it looks.
+- **Simpler means less to know,** not fewer lines. Clever and short is not simpler than plain and long.
+- **The proof is different.** This code runs, so show every caller gets the same results, errors and order. Where no test covers that, compare before and after with a check in your scratchpad.
+- **Be wary of what guards against rare things:** retries, locks, checks on outside data, fixed orders, odd rounding, old clients. It looks overbuilt until the day it's needed.
+- **Found nothing worth it? Say so.** Don't fill the list with taste.
 
 ## 4. Ask
 
@@ -48,19 +58,25 @@ Questions first, with AskUserQuestion, your recommendation on top. Then the list
 ```
 1. src/billing/legacy-invoice.ts (212 lines): nothing imports it.
    git grep -n --untracked "legacy-invoice" → only itself; no dynamic import builds that path; not in package.json exports
+2. src/billing/ReportFactory.ts (64 lines) and ReportBase.ts (31): one report type, made in one place.
+   Now: caller → factory → base class → PdfReport. After: caller → PdfReport. Two files less to open.
+   Why it was there: 4f1c2aa "prepare for CSV reports". None came in two years.
+   Same behaviour: 3 callers, all pass the same arguments; 6 tests cover it
 ```
+
+Keep simplifications apart from removals, each as its own item: what it is now, what it becomes, why it was there, and how you know nothing changes. I may want one and not the other.
 
 Write what I approve and decline (with my reason if I gave one; an answer of "keep" counts as declined) into the record file from step 1 before you start removing. If we stop halfway, the next session picks it up there.
 
 ## 5. Remove
 
-In small batches, each leaving the project working: code first, then what only that code used, then docs. Delete tracked files plainly, without staging, so `git restore <file>` brings them back; in a scope of uncommitted work the saved diff and copies are the undo. Remove packages with the package manager, so the lockfile stays right; with no lockfile, edit the manifest by hand instead of installing everything. Leave no `node_modules` or caches that weren't there before. Rewrite a stale doc to match the code instead of deleting the parts people need. After each batch run the baseline checks again. If something new fails, undo that batch's own edits (not the whole file, if an earlier batch touched it too) and move it to "stayed".
+In small batches, each leaving the project working: dead code first, then what only that code used, then simplifications one at a time, then docs. Delete tracked files plainly, without staging, so `git restore <file>` brings them back; in a scope of uncommitted work the saved diff and copies are the undo. Remove packages with the package manager, so the lockfile stays right; with no lockfile, edit the manifest by hand instead of installing everything. Leave no `node_modules` or caches that weren't there before. Rewrite a stale doc to match the code instead of deleting the parts people need. After each batch run the baseline checks again. If something new fails, undo that batch's own edits (not the whole file, if an earlier batch touched it too) and move it to "stayed".
 
 Removing a tracked file doesn't shrink the repo: its history keeps it. Don't promise disk space for it.
 
 ## 6. Finish
 
-What went, what stayed and why, the checks before and after in their own words, and how to undo it (`git restore <files>`, the saved diff for uncommitted work, or the Trash). Keep only pending and declined items in the record, and delete the file when there are none.
+What went, what stayed and why, the checks before and after in their own words, and how to undo it (`git restore <files>`, the saved diff for uncommitted work, or the Trash). The record keeps what is pending and what I declined; delete the file only when it holds neither.
 
 ## Files Claude left behind
 
