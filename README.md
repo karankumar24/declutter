@@ -20,9 +20,9 @@ You type `/declutter src/billing`. Claude confirms which files that covers, sear
 ```text
 Remove
 1. src/billing/legacy-invoice.ts: nothing imports it.
-   rg -l "legacy-invoice" .  →  only the file itself.
+   git grep "legacy-invoice"  →  only the file itself.
 2. date-fns-tz: installed, but never imported.
-   rg "date-fns-tz" src scripts  →  no matches.
+   git grep "date-fns-tz"  →  only package.json.
 3. The README's "Billing" section explains BILLING_V1_ENDPOINT, which no code reads.
 
 Asking first
@@ -48,7 +48,7 @@ Sessions leave screenshots, test renders, reports and old builds inside projects
 /declutter claude
 ```
 
-A script goes through every project Claude has worked in, or just the folder you name. It calls a file safe only when Claude's own chats show Claude made it, nothing in the project, handoffs or memory mentions it, and it has been quiet for 3 days. If a file might be yours, it says so and asks. Projects another session is working in are skipped. What you pick goes to the Trash.
+A script goes through every project Claude has worked in, or just the folder you name. It calls a file safe only when git ignores it, it appeared while one of Claude's own commands was running, nothing in the project mentions it, and it has been quiet for 3 days. Files a handoff or Claude's memory names are never offered. If a file might be yours, it says so and asks. Projects another session is working in are skipped. What you pick goes to the Trash.
 
 For leftovers outside your projects, like dev servers, worktrees, temporary files and old chats, there's [sweep](https://github.com/karankumar24/sweep).
 
@@ -60,7 +60,7 @@ Paste this in your terminal:
 DIR=$(mktemp -d)
 git clone --depth 1 https://github.com/karankumar24/declutter.git "$DIR"
 mkdir -p ~/.claude/skills/declutter
-cp -R "$DIR/skills/declutter/" ~/.claude/skills/declutter/
+cp -R "$DIR/skills/declutter/." ~/.claude/skills/declutter/
 rm -rf "$DIR"
 ```
 

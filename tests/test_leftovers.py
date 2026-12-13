@@ -2,6 +2,7 @@
 Each test is named after what it protects."""
 import contextlib
 import datetime as dt
+import gzip
 import io
 import json
 import os
@@ -34,6 +35,9 @@ def sh(*args, cwd=None):
     return r.stdout.strip()
 
 
+mac = unittest.skipUnless(sys.platform == "darwin", "Linux has no creation times, so nothing can be proved and everything is asked about")
+
+
 class Leftovers(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(os.path.realpath(tempfile.mkdtemp(prefix="declutter-test-")))
@@ -45,14 +49,15 @@ class Leftovers(unittest.TestCase):
         tool.chmod(0o755)
         env = dict(HOME=str(self.home), CLAUDE_CONFIG_DIR=str(self.claude), CLAUDE_CODE_SESSION_ID=sid(99), GIT_CONFIG_GLOBAL="/dev/null",
                    GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
-        for p in (mock.patch.dict(os.environ, env), mock.patch.object(guard, "TRASH", str(tool)), mock.patch.object(os, "nice")):
+        for p in (mock.patch.dict(os.environ, env), mock.patch.object(guard, "TRASH", str(tool)), mock.patch.object(os, "nice"),
+                  mock.patch.object(guard.Guard, "_live", lambda g: ({sid(99): "/"}, [], []))):
             p.start()
             self.addCleanup(p.stop)
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.calls = []
         sh("git", "init", "-q", self.repo)
         self.put("src/app.js", "import './x.js'")
-        self.put(".gitignore", "shots/\n.env\nnode_modules/\ndist/\n.vercel/\n")
+        self.put(".gitignore", "shots/\ntmp/\n*.tmp.png\n.env\n.claude/\nnode_modules/\ndist/\nbuild/\noutput/\n.vercel/\n")
         sh("git", "add", ".", cwd=self.repo)
         sh("git", "commit", "-qm", "one", cwd=self.repo)
 
@@ -70,13 +75,21 @@ class Leftovers(unittest.TestCase):
                 break
             os.utime(parent, (time.time() - days * DAY,) * 2)
 
-    def said(self, name, days, n=1, **call):
-        """A tool call in one of Claude's chats about this repo."""
-        when = dt.datetime.fromtimestamp(time.time() - days * DAY - 60, dt.timezone.utc).isoformat().replace("+00:00", "Z")
-        self.calls.append(json.dumps(dict(type="assistant", timestamp=when, cwd=str(self.repo), message=dict(content=[dict(type="tool_use", name=name, input=call)]))))
-        f = self.claude / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(self.repo)) / f"{sid(n)}.jsonl"
+    def said(self, name, days, chat=1, cwd=None, seconds=2, failed=False, created=True, **call):
+        """A tool call in one of Claude's chats, running from just before `days` ago until `seconds` later, with its result."""
+        start, key = time.time() - days * DAY - 1, f"toolu_{len(self.calls)}"
+        stamp = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat().replace("+00:00", "Z")  # noqa: E731
+        use = dict(type="assistant", timestamp=stamp(start), cwd=str(cwd or self.repo), message=dict(content=[dict(type="tool_use", id=key, name=name, input=call)]))
+        result = dict(type="tool_result", tool_use_id=key, content="File created successfully" if created else "The file has been updated")
+        if failed:
+            result.update(is_error=True)
+        done = dict(type="user", timestamp=stamp(start + seconds), cwd=str(cwd or self.repo), message=dict(content=[result]))
+        if name == "Write":
+            done["toolUseResult"] = dict(type="create" if created else "update")
+        self.calls += [(chat, json.dumps(x, separators=(",", ":"))) for x in (use, done)]
+        f = self.claude / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(self.repo)) / f"{sid(chat)}.jsonl"
         f.parent.mkdir(exist_ok=True)
-        f.write_text("\n".join(x.replace('": "', '":"') for x in self.calls))
+        f.write_text("\n".join(x for c, x in self.calls if c == chat))
         os.utime(f, (time.time() - days * DAY,) * 2)
 
     def made(self, rel, days=9, **kw):
@@ -92,87 +105,183 @@ class Leftovers(unittest.TestCase):
 
     def scan(self, *folders):
         self.run_("scan", *(folders or [self.repo]))
-        return {os.path.relpath(p, self.repo): i for i in json.loads((self.claude / "declutter/plan.json").read_text())["items"] for p in i["paths"]}
+        plan = json.loads((self.claude / f"declutter/plans/{sid(99)}.json").read_text())
+        return {os.path.relpath(p, self.repo): i for i in plan["items"] for p in i["paths"]}
+
+    def verdict(self, rel):
+        it = self.scan()[rel]
+        return it["verdict"], "; ".join(it["why"])
 
     # Who made it
 
-    def test_made_by_a_command_or_written_by_claude_is_safe(self):
+    @mac
+    def test_made_while_claudes_command_ran_is_safe(self):
         self.made("shots/home.png")
-        self.put("notes-draft.md")
-        self.said("Write", 9, file_path=str(self.repo / "notes-draft.md"), content="…")
+        self.put("tmp/notes-draft.md")
+        self.said("Write", 9, file_path=str(self.repo / "tmp/notes-draft.md"), content="…")
         got = self.scan()
-        self.assertEqual((got["shots"]["verdict"], got["notes-draft.md"]["verdict"]), ("safe", "safe"))
+        self.assertEqual((got["shots"]["verdict"], got["tmp"]["verdict"]), ("safe", "safe"), (got["shots"]["why"], got["tmp"]["why"]))
 
+    def test_work_git_does_not_ignore_is_never_safe(self):
+        for rel in ("src/billing/index.ts", "src/invoice-export.ts", "app/pricing/page.tsx", "test/a.test.js", "notes.md"):
+            self.made(rel)
+        got = self.scan()
+        self.assertEqual({i["verdict"] for i in got.values()}, {"ask"})
+        self.assertTrue(all("unfinished work" in i["why"][0] for i in got.values()))
+
+    def test_a_repo_without_commits_is_left_alone(self):
+        new = self.home / "code/new"
+        sh("git", "init", "-q", new)
+        (new / "package.json").write_text("{}")
+        self.assertIn("nothing is committed yet", self.run_("scan", new)[1])
+
+    def test_what_does_not_prove_claude_made_it(self):
+        """Each of these is your file. The call names it, or ran near the moment it appeared, and still proves nothing."""
+        cases = {
+            "only looked at": dict(command="ls -la tmp/mine.png | head -3; open tmp/mine.png"),
+            "copied here": dict(command="mkdir -p tmp && cp ~/Desktop/mine.png tmp/mine.png"),
+            "copied here, original deleted": dict(command="cp ~/Desktop/mine.png tmp/ && rm ~/Desktop/mine.png"),
+            "downloaded": dict(command="curl -so tmp/mine.png https://example.com/x"),
+            "unpacked": dict(command="unzip mine.png.zip -d tmp # mine.png"),
+            "edited in place": dict(command="sed -i '' s/a/b/ tmp/mine.png"),
+            "the call failed": dict(command="node shoot.mjs --out tmp/mine.png", failed=True),
+            "still running in the background": dict(command="node shoot.mjs --out tmp/mine.png", run_in_background=True),
+            "a longer name": dict(command="node shoot.mjs --out tmp/not-mine.png"),
+            "a name that only starts the same": dict(command="node build.mjs tmp/mine.png.bak"),
+            "minutes earlier": dict(command="node analyze.mjs tmp/mine.png", late=600),
+        }
+        for name, call in cases.items():
+            with self.subTest(name):
+                self.calls.clear()
+                late, failed = call.pop("late", 0), call.pop("failed", False)
+                self.put("tmp/mine.png", days=9 - late / DAY)
+                self.said("Bash", 9, failed=failed, **call)
+                self.assertEqual(self.verdict("tmp")[0], "ask")
+
+    def test_writes_that_do_not_prove_it(self):
+        for name, call in {"it was there before": dict(created=False), "refused": dict(failed=True), "another folder": dict(where="elsewhere")}.items():
+            with self.subTest(name):
+                self.calls.clear()
+                self.put("tmp/report.md")
+                where = call.pop("where", "tmp")
+                self.said("Write", 9, file_path=str(self.repo / where / "report.md"), content="…", **call)
+                self.assertEqual(self.verdict("tmp")[0], "ask")
+
+    @mac
+    def test_a_draft_you_changed_later_is_yours(self):
+        f = self.put("tmp/cover-letter.md", days=9)
+        self.said("Write", 9, file_path=str(f), content="…")
+        os.utime(f, (time.time() - 4 * DAY,) * 2)
+        self.assertIn("changed later, maybe by you", self.verdict("tmp")[1])
+
+    @mac
     def test_your_photo_in_claudes_folder_saves_the_folder(self):
         self.made("shots/home.png")
-        self.put("shots/IMG_2041.jpg", days=5)
-        got = self.scan()["shots"]
-        self.assertEqual(got["verdict"], "ask")
-        self.assertIn("nothing shows Claude made 1 of its 2 files: IMG_2041.jpg", got["why"][0])
-
-    def test_your_own_files_are_never_called_safe(self):
-        self.put("holiday.jpg")
-        self.put("budget.xlsx")
-        self.said("Bash", 2, command="ls -la budget.xlsx && open budget.xlsx")  # named long after it was made
-        self.said("Read", 2, file_path=str(self.repo / "holiday.jpg"))
-        got = self.scan()
-        self.assertEqual((got["holiday.jpg"]["verdict"], got["budget.xlsx"]["verdict"]), ("ask", "ask"))
-        self.assertIn("may be yours", got["holiday.jpg"]["why"][0])
-        self.assertIn("nothing shows Claude made it", got["budget.xlsx"]["why"][0])
+        self.put("shots/garden.jpg", days=5)
+        verdict, why = self.verdict("shots")
+        self.assertEqual(verdict, "ask")
+        self.assertIn("1 of its 2 files may not be Claude's: garden.jpg", why)
 
     def test_a_listing_in_a_chat_is_not_proof(self):
-        self.put("photo.jpg")
-        self.said("Bash", 9, command="ls")
+        self.put("tmp/photo.jpg")
+        self.said("Bash", 9, command="ls tmp")
         chat = next((self.claude / "projects").glob("*/*.jsonl"))
         chat.write_text(chat.read_text() + '\n{"type":"user","message":{"content":[{"type":"tool_result","content":"photo.jpg"}]}}')
-        self.assertEqual(self.scan()["photo.jpg"]["verdict"], "ask")
+        self.assertEqual(self.verdict("tmp")[0], "ask")
 
-    def test_similar_names_are_not_confused(self):
-        self.put("report.md")
-        self.said("Bash", 9, command="node build.mjs --out old-report.md")
-        self.assertEqual(self.scan()["report.md"]["verdict"], "ask")
+    def test_camera_and_screenshot_names_are_yours(self):
+        for name in ("IMG_2041.jpg", "Screenshot 2026-12-01 at 10.00.00.png", "DSC01234.JPG"):
+            self.made(f"shots/{name}")
+            self.assertIn("your own photo or screenshot", self.verdict("shots")[1], name)
+            (self.repo / "shots" / name).unlink()
+
+    @mac
+    def test_a_file_a_browser_saved_is_yours(self):
+        sh("/usr/bin/xattr", "-w", "com.apple.metadata:kMDItemWhereFroms", "https://example.com", self.made("tmp/paper-scan.pdf"))
+        self.assertIn("a browser or another app saved paper-scan.pdf", self.verdict("tmp")[1])
 
     # Whether anything needs it
 
-    def test_named_by_the_project(self):
-        self.made("shots/hero.png")
-        self.put("README.md", "see hero.png")
-        sh("git", "add", "README.md", cwd=self.repo)
-        sh("git", "commit", "-qm", "two", cwd=self.repo)
-        self.made("hero-old.png")
-        self.put("docs/a.md", "see hero-old.png and shots/")
-        got = self.scan()
-        self.assertEqual((got["shots"]["verdict"], got["hero-old.png"]["verdict"]), ("ask", "ask"))
+    @mac
+    def test_every_way_a_project_can_name_it(self):
+        ways = {"README.md": "see hero-big.png", "index.html": '<img src="/shots/hero-big.png">', "src/a.js": "import './hero-big'", "docs/g.md": "![](../shots/Hero-Big.png)",
+                "src/b.js": "path.join('shots', name)", ".claude/settings.local.json": "shots/hero-big.png", ".env": "IMAGE=hero-big.png"}
+        self.made("shots/hero-big.png")
+        self.assertEqual(self.verdict("shots")[0], "safe")
+        for where, text in ways.items():
+            with self.subTest(where):
+                f = self.put(where, text)
+                self.assertEqual(self.verdict("shots")[0], "ask")
+                f.unlink()
+
+    @mac
+    def test_names_with_spaces_and_packed_project_files(self):
+        self.made("shots/my shot.png")
+        f = self.put("README.md", "![](shots/my%20shot.png)")
+        self.assertEqual(self.verdict("shots")[0], "ask")
+        f.unlink()
+        self.assertEqual(self.verdict("shots")[0], "safe")
+        (self.repo / "edit.prproj").write_bytes(gzip.compress(b"<Media>my shot.png</Media>"))
+        self.assertIn("edit.prproj", self.verdict("shots")[1])
+        (self.repo / "edit.prproj").unlink()
+        self.put("scene.blend")
+        self.assertIn("cannot be searched", self.verdict("shots")[1])
 
     def test_named_by_a_handoff_or_memory_is_kept(self):
-        self.made("a-compare.png")
-        self.made("b-compare.png")
-        self.put(".delulu-handoff/1/handoff.md", "look at a-compare.png")
-        memory = self.claude / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(self.repo)) / "memory"
-        memory.mkdir()
-        (memory / "x.md").write_text("b-compare.png is the pick")
-        got = self.scan()
-        self.assertEqual([got[f]["verdict"] for f in ("a-compare.png", "b-compare.png")], ["keep", "keep"])
+        self.made("shots/a-compare.png")
+        for where in ("HANDOFF.md", ".delulu-handoff/1/handoff.md", ".claude/handoff.md", "docs/old/Hand-off notes.md"):
+            with self.subTest(where):
+                f = self.put(where, "look at a-compare.png")
+                self.assertEqual(self.verdict("shots")[0], "keep")
+                f.unlink()
+        memory = self.claude / "projects/any/memory"
+        memory.mkdir(parents=True)
+        (memory / "x.md").write_text("the pick is in shots/")
+        self.assertIn("memory names it", self.verdict("shots")[1])
 
+    def test_a_file_that_cannot_be_searched_is_not_an_all_clear(self):
+        self.made("shots/a.png")
+        f = self.put("README.md", "see a.png")
+        os.chmod(f, 0)
+        self.assertIn("README.md could not be searched", self.verdict("shots")[1])
+        os.chmod(f, 0o644)
+        with mock.patch.object(leftovers.Mentions, "TOO_BIG", 1):
+            self.assertIn("could not be searched", self.verdict("shots")[1])
+
+    @mac
     def test_recent_is_asked(self):
-        self.made("new.png", days=1)
-        self.assertEqual(self.scan()["new.png"]["verdict"], "ask")
+        self.made("shots/new.png", days=1)
+        self.assertEqual(self.verdict("shots")[0], "ask")
 
+    @mac
     def test_one_needed_file_does_not_drag_or_shield_its_neighbours(self):
         for n in "abc":
-            self.made(f"{n}-frame.png")
-        self.put("doc.md", "uses b-frame.png")
+            self.made(f"{n}-frame.tmp.png")
+        self.put("doc.md", "uses b-frame.tmp.png")
         got = self.scan()
-        self.assertEqual([got[f"{n}-frame.png"]["verdict"] for n in "abc"], ["safe", "ask", "safe"])
-        self.assertEqual(got["a-frame.png"]["id"], got["c-frame.png"]["id"])
+        self.assertEqual([got[f"{n}-frame.tmp.png"]["verdict"] for n in "abc"], ["safe", "ask", "safe"])
+        self.assertEqual(got["a-frame.tmp.png"]["id"], got["c-frame.tmp.png"]["id"])
 
     # What is never offered
 
     def test_protected_names_wherever_they_are(self):
-        for rel in (".env", ".env.local", ".vercel/project.json", "data.sqlite", "cert.pem", "CLAUDE.local.md", ".claude/settings.local.json",
-                    "shots/deep/secrets/key.txt", "Handoff notes.md", "scene.blend"):
+        for rel in (".env", ".env.local", ".vercel/project.json", "tmp/data.sqlite", "tmp/data.sqlite-wal", "tmp/cert.pem", "CLAUDE.local.md", ".claude/settings.local.json",
+                    "shots/deep/secrets/key.txt", "Handoff notes.md", "tmp/scene.blend", "tmp/id_ed25519", "tmp/deploy_key", "tmp/release.jks", "tmp/AuthKey_ABC.p8",
+                    "tmp/.npmrc", "tmp/service-account.json", "tmp/token.json", "tmp/terraform.tfstate", "tmp/prod-backup.sql", "tmp/store.db3", "tmp/logo.ai",
+                    "tmp/analysis.ipynb"):
             self.made(rel)
         self.assertEqual(self.scan(), {})
+
+    def test_a_private_key_by_any_name(self):
+        self.made("tmp/server.txt", text="-----BEGIN OPENSSH PRIVATE KEY-----\nabc")
+        self.made("tmp/sub/x.txt")
+        self.assertIn("private key", "; ".join(self.scan()["tmp/server.txt"]["why"]))
+
+    def test_protected_files_inside_build_folders(self):
+        with mock.patch.object(leftovers, "BIG_REBUILD", 1):
+            for rel in ("output/final.prproj", "build/.env", "dist/data.sqlite"):
+                self.put(rel)
+            self.assertEqual(self.scan(), {})
 
     def test_a_protected_file_saves_itself_not_its_folder(self):
         self.made(".vercel/project.json")
@@ -186,7 +295,7 @@ class Leftovers(unittest.TestCase):
     def test_a_repo_inside_is_kept(self):
         self.made("shots/clone/a.txt")
         sh("git", "init", "-q", self.repo / "shots/clone")
-        self.assertTrue(all(i["verdict"] == "keep" for i in self.scan().values()))
+        self.assertEqual({i["verdict"] for i in self.scan().values()}, {"keep"})
 
     def test_a_link_is_not_followed(self):
         outside = self.home / "Photos"
@@ -200,61 +309,111 @@ class Leftovers(unittest.TestCase):
         with mock.patch.object(leftovers, "BIG_REBUILD", 1):
             self.put("node_modules/x/index.js")
             self.put("dist/app.js")
-            self.assertEqual({k: v["verdict"] for k, v in self.scan().items()}, {"dist": "ask"})
+            got = self.scan()
+            self.assertEqual({k: v["verdict"] for k, v in got.items()}, {"dist": "ask"})
+            self.assertIn("contents not checked", got["dist"]["why"][0])
             for f in ("HEAD", "index", "logs/HEAD"):
                 os.utime(self.repo / ".git" / f, (time.time() - 30 * DAY,) * 2)
             self.assertEqual(set(self.scan()), {"dist", "node_modules"})
 
+    def test_only_the_named_folder_is_looked_at(self):
+        self.made("tmp/a.png")
+        self.made("shots/b.png")
+        self.assertEqual(set(self.scan(self.repo / "shots")), {"shots"})
+
+    def test_a_repo_of_the_whole_home_folder_is_left_alone(self):
+        sh("git", "init", "-q", self.home)
+        sh("git", "commit", "-q", "--allow-empty", "-m", "x", cwd=self.home)
+        (self.home / "Documents").mkdir()
+        (self.home / "Documents/letter.txt").write_text("x" * 3000)
+        self.assertIn("almost everything in it is yours", self.run_("scan", self.home / "Documents")[1])
+
     # Other sessions
 
     def test_a_project_another_session_is_in_is_skipped(self):
-        self.made("a.png")
+        self.made("shots/a.png")
         for where in (self.repo, self.repo / "src", self.repo.parent):
-            with mock.patch.object(guard.Guard, "_live", lambda g, w=where: ({sid(1): str(w), sid(99): "/"}, [])):
+            with mock.patch.object(guard.Guard, "_live", lambda g, w=where: ({sid(1): str(w), sid(99): "/"}, [], [])):
                 self.assertEqual(self.scan(), {}, where)
                 self.assertIn("another session is working there", self.run_("scan", self.repo)[1])
 
-    def test_a_project_this_session_is_in_is_not_skipped(self):
-        self.made("a.png")
-        with mock.patch.object(guard.Guard, "_live", lambda g: ({sid(99): str(self.repo)}, [])):
-            self.assertEqual(self.scan()["a.png"]["verdict"], "safe")
+    def test_a_file_a_session_elsewhere_talks_about_is_kept(self):
+        self.made("shots/a.png")
+        chat = self.claude / f"projects/other/{sid(5)}.jsonl"
+        chat.parent.mkdir()
+        chat.write_text(f"open {self.repo}/shots/a.png")
+        with mock.patch.object(guard.Guard, "_live", lambda g: ({sid(5): "/elsewhere", sid(99): "/"}, [], [])):
+            self.assertIn("a running session talks about it", self.verdict("shots")[1])
 
+    @mac
+    def test_a_project_this_session_is_in_is_not_skipped(self):
+        self.made("shots/a.png")
+        with mock.patch.object(guard.Guard, "_live", lambda g: ({sid(99): str(self.repo)}, [], [])):
+            self.assertEqual(self.verdict("shots")[0], "safe")
+
+    @mac
     def test_keep_list(self):
-        self.made("a.png")
+        self.made("shots/a.png")
         keep = self.claude / "sweep/keep/x.txt"
         keep.parent.mkdir(parents=True)
         keep.write_text(f"nomove {self.repo}")
-        self.assertEqual(self.scan()["a.png"]["verdict"], "safe")
+        self.assertEqual(self.verdict("shots")[0], "safe")
         keep.write_text(f"path {self.repo}")
         self.assertEqual(self.scan(), {})
+        keep.write_text("path caf\u00e9 oops")
+        self.assertEqual(self.verdict("shots")[0], "keep")
 
     # Cleaning
 
-    def test_clean_moves_only_the_pick_and_leaves_git_as_it_was(self):
-        a, b = self.made("a.png"), self.made("b.txt")
-        got = self.scan()
-        code, out = self.run_("clean", got["a.png"]["id"])
-        self.assertEqual((code, a.exists(), b.exists(), (self.trashed / "a.png").exists()), (0, False, True, True))
-        self.assertNotIn("WARNING", out)
-        self.assertIn("a.png", (self.claude / "declutter/log.jsonl").read_text())
+    def key(self, rel):
+        return self.scan()[rel]["id"]
 
-    def test_a_file_that_became_needed_after_the_scan_stays(self):
-        a = self.made("a-shot.png")
-        key = self.scan()["a-shot.png"]["id"]
-        self.put("README.md", "![](a-shot.png)")
-        self.assertIn("something new since the scan", self.run_("clean", key)[1])
+    def test_clean_moves_only_the_pick_and_leaves_git_as_it_was(self):
+        a, b = self.made("shots/a.png"), self.made("tmp/b.txt")
+        code, out = self.run_("clean", self.key("shots"))
+        self.assertEqual((code, a.exists(), b.exists(), (self.trashed / "shots/a.png").exists()), (0, False, True, True), out)
+        self.assertNotIn("WARNING", out)
+        self.assertIn("shots", (self.claude / "declutter/log.jsonl").read_text())
+
+    def test_anything_that_changed_after_the_scan_stays(self):
+        changes = {"edited": lambda: self.put("shots/a.png", "y" * 3001), "a file added": lambda: self.put("shots/mine.png"),
+                   "now mentioned": lambda: self.put("README.md", "![](shots/a.png)"), "added to git": lambda: sh("git", "add", "-f", "shots/a.png", cwd=self.repo)}
+        for name, change in changes.items():
+            with self.subTest(name):
+                a = self.made("shots/a.png")
+                key = self.key("shots")
+                change()
+                self.assertIn("NOT DONE", self.run_("clean", key)[1])
+                self.assertTrue(a.exists())
+                shutil.rmtree(self.repo / "shots")
+                (self.repo / "README.md").unlink(missing_ok=True)
+
+    def test_something_shown_as_kept_cannot_be_cleaned_later(self):
+        a, note = self.made("shots/a.png"), self.put("HANDOFF.md", "a.png")
+        key = self.key("shots")
+        note.unlink()
+        self.assertIn("refused", self.run_("clean", key)[1])
         self.assertTrue(a.exists())
 
-    def test_a_file_added_to_git_after_the_scan_stays(self):
-        a = self.made("a-shot.png")
-        key = self.scan()["a-shot.png"]["id"]
-        sh("git", "add", "a-shot.png", cwd=self.repo)
-        self.assertIn("NOT DONE", self.run_("clean", key)[1])
+    @mac
+    def test_all_the_safe_ones_means_the_ones_that_were_printed(self):
+        with mock.patch.object(leftovers, "ROWS", 2):
+            for n in range(4):
+                self.made(f"shots/s{n}/frame-{n}.png")
+            self.assertIn("2 smaller ones, not included", self.run_("scan", self.repo)[1])
+        self.run_("clean", "leftovers:safe")
+        self.assertEqual(len(list((self.repo / "shots").iterdir())), 2)
+
+    def test_another_sessions_scan_does_not_change_the_pick(self):
+        a = self.made("shots/a.png")
+        self.scan()
+        with mock.patch.dict(os.environ, CLAUDE_CODE_SESSION_ID=sid(98)):
+            self.assertEqual(self.run_("clean", "leftovers:safe")[0], 2)
         self.assertTrue(a.exists())
 
     def test_no_trash_tool_moves_nothing(self):
-        a = self.made("a.png")
-        key = self.scan()["a.png"]["id"]
+        a = self.made("shots/a.png")
+        key = self.key("shots")
         with mock.patch.object(guard, "trash_tool", lambda: []):
             self.assertEqual(self.run_("clean", key)[0], 2)
         self.assertTrue(a.exists())

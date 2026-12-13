@@ -7,13 +7,13 @@ argument-hint: "a path, the repo, a feature, uncommitted, branch, or claude (fil
 
 Leave `$ARGUMENTS` holding only what it needs, with the project working exactly as before.
 
-If it starts with `claude`, skip to [Files Claude left behind](#files-claude-left-behind).
+If its first word is exactly `claude`, skip to [Files Claude left behind](#files-claude-left-behind).
 
 ## Rules that hold throughout
 
 - **No proof, no removal.** Proof is a command and what it returned, after an honest try at showing the thing is alive. Age, a name, and "looks unused" are not proof. What you can't prove stays.
 - **My yes first, for exactly what I was shown.** Don't re-argue what I decline.
-- **Git is the undo.** Work only on files that are committed as they stand. A file with uncommitted changes is mine or another session's: leave it and say so. Untracked files go to the Trash, never `rm`. No git here? Then only whole files, to the Trash, and no edits. Make no backup copies.
+- **Git is the undo.** Work on files that were committed as they stood when you started. A file that already had uncommitted changes is mine or another session's: leave it, and list what you would have removed from it. The exception is a scope that *is* uncommitted work (`uncommitted`, or what this session added): there, save `git diff HEAD` to your scratchpad first and tell me where. Untracked files go to the Trash (`/usr/bin/trash`, or `gio trash` on Linux), never `rm`. No git here? Then only whole files, to the Trash, and no edits.
 - **Nothing outside the scope changes.** A problem you notice out there gets one line at the end.
 - **Never commit, push or install tools into the project.**
 
@@ -31,7 +31,7 @@ Run the project's own type check, linter and the tests for this scope before tou
 
 ## 3. Find and prove
 
-Look for code no entry point reaches, exports only tests or nothing use, unused packages, settings nothing sets or reads, stored fields nothing reads, scripts, assets and workflows nothing points to, docs and comments that describe what's gone, and the same thing written twice.
+Look for code no entry point reaches, exports nothing uses, unused packages, settings nothing sets or reads, stored fields nothing reads, scripts, assets and workflows nothing points to, docs and comments that describe what's gone, and the same thing written twice.
 
 **A mention is not a use.** Docs, comments and tests that only describe dead code don't keep it alive: if a feature and its docs only point at each other, propose both as one item. A note that someone outside still uses it does keep it.
 
@@ -39,7 +39,7 @@ Let a tool built for the language find candidates, then try to save each one. Re
 
 For a big scope, read-only subagents can survey parts in parallel. Give them the proof rules, and check their claims yourself before showing me.
 
-**A question, not a candidate:** nothing calls it yet (unfinished?), off everywhere, saved but never read, anything public that code outside this repo could use, and anything that looks deliberate: a shim, a guard, a flag, a duplicate with a reason.
+**Dead or unfinished?** `git log -S<name>` tells them apart. It had a caller once and lost it: a candidate. It never had one, and it is recent or a note says it's next: a question. Also questions: code only its own tests use, a flag that's off everywhere, data saved but never read, anything public that code outside this repo could use, and anything that looks deliberate, like a shim, a guard or a duplicate with a reason.
 
 ## 4. Ask
 
@@ -47,14 +47,14 @@ Questions first, with AskUserQuestion, your recommendation on top. Then the list
 
 ```
 1. src/billing/legacy-invoice.ts (212 lines): nothing imports it.
-   rg -l "legacy-invoice" → only itself; no dynamic import builds that path; not in package.json exports
+   git grep -n "legacy-invoice" → only itself; no dynamic import builds that path; not in package.json exports
 ```
 
-Write what I approve and decline, with my reason, into the record file from step 1 before you start removing. If we stop halfway, the next session picks it up there.
+Write what I approve and decline (with my reason if I gave one; an answer of "keep" counts as declined) into the record file from step 1 before you start removing. If we stop halfway, the next session picks it up there.
 
 ## 5. Remove
 
-In small batches, each leaving the project working: code first, then what only that code used, then docs. Remove packages with the package manager, so the lockfile stays right; with no lockfile, edit the manifest by hand instead of installing everything. Leave no `node_modules` or caches that weren't there before. Rewrite a stale doc to match the code instead of deleting the parts people need. After each batch run the baseline checks again. If something new fails, `git restore` that batch and move it to "stayed".
+In small batches, each leaving the project working: code first, then what only that code used, then docs. Delete without staging, so `git restore <file>` brings it back. Remove packages with the package manager, so the lockfile stays right; with no lockfile, edit the manifest by hand instead of installing everything. Leave no `node_modules` or caches that weren't there before. Rewrite a stale doc to match the code instead of deleting the parts people need. After each batch run the baseline checks again. If something new fails, undo that batch's own edits (not the whole file, if an earlier batch touched it too) and move it to "stayed".
 
 Removing a tracked file doesn't shrink the repo: its history keeps it. Don't promise disk space for it.
 
@@ -67,7 +67,7 @@ What went, what stayed and why, the checks before and after in their own words, 
 Screenshots, test renders, reports, old builds and one-off scripts that earlier sessions left in projects. Git ignores most of them, so they pile up unseen. `L` is `python3 -I "${CLAUDE_SKILL_DIR}/leftovers.py"`; it finds, proves and moves. Don't read its source, and don't move or delete these yourself.
 
 1. `L scan`, or `L scan <folder>` if I named one. It skips projects another session is working in.
-2. Show me one list: what it is, size, why it can go. "Safe" means Claude made it and nothing mentions it. For "ask" items open the file that mentions it, or the thing itself, and tell me what you found. If it might be mine, say so. Ask once, multi-select. Nothing found: say so and stop.
-3. `L clean ID ...` with exactly what I picked (`leftovers:safe` is every safe one shown). It proves each again and moves it to the Trash. Report anything that came back NOT DONE; don't work around it.
+2. Show me one list: what it is, size, why it can go. "Safe" means git ignores it, Claude made it and nothing in the project mentions it. For "ask" items open the file that mentions it, or the thing itself, and tell me what you found. If it might be mine, say so. Pass on any "Skipped" and "COULD NOT CHECK" lines. Then ask once: the safe ones as one option, the rest grouped by what they are, at most 4 options. Nothing found: say so and stop.
+3. `L clean ID ...` with exactly what I picked (`leftovers:safe` is every safe one the scan printed). It proves each again and moves it to the Trash. Report anything that came back NOT DONE; don't work around it.
 
 Running programs, worktrees, scratchpads and old chats are the sweep skill's job.
