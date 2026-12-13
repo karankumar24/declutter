@@ -42,7 +42,7 @@ You say "1 to 4". Claude removes them in small batches, fixes the README, runs t
 - **Proof for everything.** Each item shows the search it ran and what came back. A dead-code tool's report is only a lead: code hides in built paths, config and conventions, and declutter knows [where to look](skills/declutter/references/proof.md).
 - **It judges complexity, not looks.** A factory for one kind of thing, a layer that only passes calls on, a total kept in two places: those can go, once it has shown that nobody can tell the difference. Retries, locks, odd rounding and support for an old app stay. It reads the commit history to learn [why something is there](skills/declutter/references/complexity.md) before it calls it needless.
 - **Unsure means it asks.** Code nothing calls *yet*, a flag that's off everywhere, or anything that looks deliberate becomes a question. "It's old" never counts as proof.
-- **Git is the undo.** It only edits files that are committed, puts back any batch that breaks a check, and never commits. It leaves your uncommitted work alone unless you point it there, and then it saves a copy first.
+- **Git is the undo.** It only edits files that are committed, puts back any batch that breaks a check, and never commits. It leaves your uncommitted work alone unless you point it there, and then it saves a copy you can go back to first.
 - **It remembers.** What you approved but didn't finish is there next time, and what you declined isn't brought up again.
 
 ## Files Claude left behind
@@ -53,7 +53,7 @@ Sessions leave screenshots, test renders, reports and old builds inside projects
 /declutter claude
 ```
 
-A script goes through every project Claude has worked in, or just the folder you name. It calls a file safe only when git ignores it, it is the output of one of Claude's own commands or file writes, nothing in the project mentions it, and it has been quiet for 3 days. Files a handoff or Claude's memory names are never offered. If a file might be yours, it says so and asks. Projects another session is working in are skipped. What you pick goes to the Trash.
+A script goes through every project Claude has worked in, or just the folder you name. It calls a file safe only when git ignores it, one of Claude's own commands or file writes made exactly that file, you never named it in a chat, nothing in the project mentions it (not even files git ignores), and it has been quiet for 3 days. Files a handoff or Claude's memory names are never offered. If a file might be yours, it says so and asks. Projects another session is working in are skipped. What you pick goes to the Trash.
 
 For leftovers outside your projects, like dev servers, worktrees, temporary files and old chats, there's [sweep](https://github.com/karankumar24/sweep).
 
