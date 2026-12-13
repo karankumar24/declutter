@@ -11,6 +11,7 @@ import argparse
 import datetime as dt
 import fnmatch
 import gzip
+import html
 import json
 import os
 from pathlib import Path
@@ -175,7 +176,8 @@ def outputs(command, cwd):
             k += 1
         full = lambda w: same_name(os.path.realpath(os.path.join(at, os.path.expanduser(w))))  # noqa: E731
         seen += [full(w) for w in rest if w]
-        out |= {full(t) for t in targets if t and not re.search(r"[$*?`{]", t)} - set(seen)
+        sources = {os.path.basename(w) for w in seen}  # "head x/a.png > y/a.png" is a copy
+        out |= {f for f in (full(t) for t in targets if t and not re.search(r"[$*?`{]", t)) if os.path.basename(f) not in sources}
     return out
 
 
@@ -240,8 +242,9 @@ class Calls:
         call = block.get("input") or {}
         path = call.get("file_path") or call.get("notebook_path")
         if path:
-            new = block.get("name") == "Write" and (extra.get("type") == "create" if isinstance(extra, dict) and "type" in extra else
-                                                    "created" in json.dumps(result.get("content"))[:300])
+            extra = extra if isinstance(extra, dict) else {}
+            new = block.get("name") == "Write" and not extra.get("userModified") and (
+                extra["type"] == "create" if "type" in extra else "created" in json.dumps(result.get("content"))[:300])
             self.wrote.setdefault(same_name(os.path.realpath(os.path.join(cwd, path))), []).append((start, end, new))
             return
         for name in named:
@@ -336,10 +339,21 @@ class Mentions:
 
     def __init__(self, g, repo, units):
         self.g, self.repo, self.unread, self.opaque, self.unsearched = g, repo, [], None, 0
-        self.full, self.loose, self.around = {}, {}, {}  # word: items. Whole names; names without extension; folders above
+        self.full, self.loose, self.around, self.short = {}, {}, {}, {}  # word: items. Whole names; without extension; folders above; tiny ones
+        self.folders = {}  # "shots/" and "/shots"
         self.hits = {rel: {} for rel in units}  # item: {file that names it: (kind of file, whether it was the whole name)}
         for rel in units:
             self._spell(rel)
+        self.plain = {w for ws in (self.loose, self.around) for w in ws if w in self.tokens(w)}  # the others need a plain text search
+        self.spaced = any(" " in w for w in self.full)
+        # Most files hold none of these. Words that share an ending or a beginning are skipped together when a text does not have that.
+        self.groups = []
+        for words, key, kind in ((self.full, lambda w: os.path.splitext(w)[1], "whole"), (self.folders, lambda w: w[:4], "folder"),
+                                 ({w: r for ws in (self.loose, self.around) for w, r in ws.items() if w not in self.plain}, lambda w: w[:4], "odd")):
+            together = {}
+            for w in words:
+                together.setdefault(key(w), []).append(w)
+            self.groups += [(k, ws, kind) for k, ws in together.items()]
         self.names = sorted({(n, rel) for rel in units for n in self._files(rel)})
         for path, kind in self._files_to_read():
             try:
@@ -362,11 +376,11 @@ class Mentions:
         """How a project could name this item: each file name whole, or without its extension as imports do, or in a web address; and the
         folders it is in, for code that reads a whole folder."""
         def add(where, word):
-            if len(word) > 2:
-                where.setdefault(same_name(word), set()).add(rel)
+            if word:
+                (where if len(word) > 2 else self.short).setdefault(same_name(word), set()).add(rel)
         folder = os.path.isdir(os.path.join(self.repo, rel))
         for name in self._files(rel):
-            whole = "." in name[1:] or not folder
+            whole = "." in name[1:]
             for x in {name, quote(name), quote(name, safe="()")}:
                 add(self.full if whole and len(x) > 4 else self.loose, x)
             add(self.loose, name)
@@ -375,7 +389,7 @@ class Mentions:
             add(self.full if len(name) > 6 else self.loose, re.sub(r"@\dx(?=\.)", "", name))  # logo@2x.png
         if folder:
             for x in (f"{os.path.basename(rel)}/", f"/{os.path.basename(rel)}"):
-                add(self.full, x)
+                add(self.folders, x)
         for parent in Path(rel).parts[:-1]:
             add(self.around, parent)
 
@@ -395,8 +409,8 @@ class Mentions:
         related = [above] if above else []
         related += [os.path.join(repo, x.split("\t", 1)[1]) for x in inner.split("\0") if x.startswith("160000 ")]
         for other in related:
-            names, _ = git(other, "ls-files", "-z", "--cached")
-            files.update((os.path.join(other, x), "") for x in names.split("\0") if x and not self.OPAQUE.search(x))
+            names, _ = git(other, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+            files.update((os.path.join(other, x), "") for x in names.split("\0") if x and not self.OPAQUE.search(x) and not x.endswith("ignore"))
         extra = []
         for x in ignored.split("\0"):
             parts = x.split("/")
@@ -417,23 +431,35 @@ class Mentions:
         return files.items()
 
     def _search(self, path, kind, text):
-        more = unquote(re.sub(r"\\u([0-9a-f]{4})", lambda m: chr(int(m[1], 16)), text).replace("\\ ", " ").replace("\\n", "\n").replace("\\t", "\t"))
-        text += "\n" + same_name(more) if more != text else ""
+        more = text  # the same text with what shells, JSON, web pages and addresses escape written out
+        if "\\" in text:
+            more = re.sub(r"\\u([0-9a-f]{4})", lambda m: chr(int(m[1], 16)), more).replace("\\n", "\n").replace("\\t", "\t")
+            more = re.sub(r"\\([^A-Za-z0-9])", r"\1", more)
+        more = unquote(html.unescape(more) if "&" in more else more)
+        text += ("\n" + same_name(more) if more != text else "") + ("\n" + more.replace("+", " ") if self.spaced and "+" in more else "")
         prose = path.lower().endswith(self.PROSE)
+        present = [(w, how) for key, words, how in self.groups if key in text for w in words if w in text]
         if len(text) < self.SMALL // 4:
             tokens = self.tokens(text)
-            alone = lambda word: word in tokens or (word in text and not self._plain(word))  # noqa: E731
+            found = {w for w in self.plain if w in tokens} if len(self.plain) < len(tokens) else self.plain & tokens
+            found |= {w for w, how in present if how == "odd"}
+            alone = found.__contains__
         else:  # splitting a huge file into words takes longer than looking for each
             alone = lambda word: word in text and re.search(rf"(?<![\w-]){re.escape(word)}(?![\w-])", text)  # noqa: E731
-        for word, rels in self.full.items():
-            if word in text:
-                self._hit(rels, path, kind, True)
+        for word, how in present:
+            if how == "whole":
+                self._hit(self.full[word], path, kind, True)
+            elif how == "folder" and kind != "other memory":  # "/tmp" in another project's notes is another folder
+                self._hit(self.folders[word], path, kind, True)
         for word, rels in self.loose.items():
             if alone(word):
                 self._hit(rels, path, kind, False)
         for word, rels in self.around.items():
             if word in text and (re.search(rf"""[/'"`]{re.escape(word)}(?![\w-])|(?<![\w-]){re.escape(word)}/""", text) if prose else alone(word)):
                 self._hit(rels, path, kind, False)
+        if self.short:  # "./x1" or "icons/1.png": only as the last part of a path, or "1" would be everywhere
+            for word in set(re.findall(r"/([^\s/'\"`]{1,2})(?=['\"`\s.,;)]|$)", text)) & self.short.keys():
+                self._hit(self.short[word], path, kind, False)
         patterns, end = set(), r"[\s'\"`(),;=]"
         for m in re.finditer(r"\*|%\d*[sdi]|\$\{", text):
             before, after = re.split(end, text[max(0, m.start() - 100):m.start()])[-1], re.split(end, text[m.start():m.start() + 100], maxsplit=1)[0]
@@ -448,10 +474,6 @@ class Mentions:
             if not inside_text(path, os.path.join(self.repo, rel)):
                 before = self.hits[rel].get(path, (kind, False))
                 self.hits[rel][path] = (kind, whole or before[1])
-
-    @classmethod
-    def _plain(cls, word):
-        return word in cls.tokens(word)
 
     @staticmethod
     def tokens(text):
@@ -497,7 +519,7 @@ class Mentions:
                 users.append(f"{name} (ignored by git too)" if kind == "ignored" else f"Claude's memory ({name})" if kind == "memory" else name)
         if users:
             soft.append("named in " + ", ".join(users[:3]) + (f" and {len(users) - 3} more files" if len(users) > 3 else ""))
-        if guard.naming(os.path.join(self.repo, rel))(self.outside):
+        if guard.naming(os.path.join(self.repo, rel))(self.outside) or any(len(n) > 7 and "." in n and n in self.outside.casefold() for n in self._files(rel)):
             soft.append("named in your shell or Claude settings")
         if self.unread:
             soft.append(f"{self.unread[0]} could not be searched, and may name it")

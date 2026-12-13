@@ -13,7 +13,10 @@ If its first word is exactly `claude`, skip to [Files Claude left behind](#files
 
 - **No proof, no removal.** Proof is a command and what it returned, after an honest try at showing the thing is alive. Age, a name, and "looks unused" are not proof. What you can't prove stays.
 - **My yes first, for exactly what I was shown.** Don't re-argue what I decline.
-- **Git is the undo.** Work on files that were committed as they stood when you started. A file that already had uncommitted changes is mine or another session's: leave it, and list what you would have removed from it. The exception is a scope that *is* uncommitted work (`uncommitted`, or what this session added): there, save `git diff --binary HEAD` and a copy of each untracked file you will edit to your scratchpad first, and tell me where. In that scope never run `git restore`: it goes back to the last commit and takes the rest of the work with it. Reverse your own edit instead. Untracked files go to the Trash (`/usr/bin/trash`, or `gio trash` on Linux), never `rm`. No git here? Then only whole files, to the Trash, and no edits.
+- **Git is the undo.** Work only on files that are committed as they stand. One with uncommitted changes is mine or another session's: leave it, and list what you would have removed from it. Others may work here at the same time, so look right before you edit a file and right before you undo one: `git status --short -- <file>`, and `git ls-files -v -- <file>`, where `S` or a small letter means git hides changes in it. If it changed and it wasn't you, leave it.
+- **Uncommitted work has no undo until you make one.** When that is the scope (`uncommitted`, or what this session added), first save it in `~/.claude/declutter/undo/<project>-<date and time>/`: `git diff --binary --no-ext-diff --no-textconv --no-color HEAD > work.patch`, check it with `git apply --check -R`, and copy each untracked file you will edit or delete. Tell me where. Never run `git restore` there, because it takes the rest of the work with it: reverse your own edit instead.
+- **Stop during a merge, rebase or cherry-pick** (`git status` says so), and tell me to finish that first.
+- **Untracked files go to the Trash** (`/usr/bin/trash`, or `gio trash` on Linux), never `rm`. No git here? Then only whole files, to the Trash, and no edits.
 - **Nothing outside the scope changes.** A problem you notice out there gets one line at the end.
 - **Never commit, push or install tools into the project.**
 
@@ -27,7 +30,7 @@ Read `~/.claude/declutter/<absolute repo path, every / as ->.md` (so it starts w
 
 ## 2. Baseline
 
-Run the project's own type check, linter and the tests for this scope before touching anything, and keep the result. What already fails is not yours to explain later. A check that can't run is not a pass: say so. If none can, propose only what you can prove by reading.
+Run the project's own type check, linter and the tests for this scope before touching anything, and keep the result. Read each script first: one that changes files (`eslint --fix`, a formatter, a generator, updated snapshots) you run without that part, and `git status` must read the same afterwards. What already fails is not yours to explain later. A check that can't run is not a pass: say so. If none can, propose only what you can prove by reading.
 
 ## 3. Find and prove
 
@@ -57,7 +60,8 @@ Questions first, with AskUserQuestion, your recommendation on top. Then the list
 
 ```
 1. src/billing/legacy-invoice.ts (212 lines): nothing imports it.
-   git grep -n --untracked "legacy-invoice" → only itself; no dynamic import builds that path; not in package.json exports
+   git grep -n --untracked "legacy-invoice" → only itself, also in ignored files and on the other 3 branches; no dynamic import builds
+   that path; not in package.json exports
 2. src/billing/ReportFactory.ts (64 lines) and ReportBase.ts (31): one report type, made in one place.
    Now: caller → factory → base class → PdfReport. After: caller → PdfReport. Two files less to open.
    Why it was there: 4f1c2aa "prepare for CSV reports". None came in two years.
@@ -70,13 +74,13 @@ Write what I approve and decline (with my reason if I gave one; an answer of "ke
 
 ## 5. Remove
 
-In small batches, each leaving the project working: dead code first, then what only that code used, then simplifications one at a time, then docs. Delete tracked files plainly, without staging, so `git restore <file>` brings them back; in a scope of uncommitted work the saved diff and copies are the undo. Remove packages with the package manager, so the lockfile stays right; with no lockfile, edit the manifest by hand instead of installing everything. Leave no `node_modules` or caches that weren't there before. Rewrite a stale doc to match the code instead of deleting the parts people need. After each batch run the baseline checks again. If something new fails, undo that batch's own edits (not the whole file, if an earlier batch touched it too) and move it to "stayed".
+In small batches, each leaving the project working: dead code first, then what only that code used, then simplifications one at a time, then docs. Delete tracked files plainly, without staging, so `git restore <file>` brings them back; in a scope of uncommitted work the undo folder is what brings them back. Remove a package from the manifest and the lockfile without installing anything: `npm uninstall --package-lock-only --ignore-scripts`, `uv remove --no-sync`, or edit the manifest and run `pnpm install --lockfile-only` or `yarn install --mode=update-lockfile`. With no lockfile, edit the manifest by hand. Tell me to run a normal install afterwards, and again if I undo it. Leave no `node_modules` or caches that weren't there before. Rewrite a stale doc to match the code instead of deleting the parts people need. After each batch run the baseline checks again. If something new fails, undo that batch's own edits (not the whole file, if an earlier batch touched it too) and move it to "stayed".
 
 Removing a tracked file doesn't shrink the repo: its history keeps it. Don't promise disk space for it.
 
 ## 6. Finish
 
-What went, what stayed and why, the checks before and after in their own words, and how to undo it (`git restore <files>`, the saved diff for uncommitted work, or the Trash). The record keeps what is pending and what I declined; delete the file only when it holds neither.
+What went, what stayed and why, the checks before and after in their own words, and how to undo it (`git restore <files>`, the saved work, or the Trash). If you saved an undo folder, offer to delete it once I'm happy. The record keeps what is pending and what I declined; delete the file only when it holds neither.
 
 ## Files Claude left behind
 
@@ -84,6 +88,6 @@ Screenshots, test renders, reports, old builds and one-off scripts that earlier 
 
 1. `L scan`, or `L scan <folder>` if I named one. It skips projects another session is working in.
 2. Show me one list: what it is, size, why it can go. "Safe" means git ignores it, Claude made it and nothing in the project mentions it. For "ask" items open the file that mentions it, or the thing itself, and tell me what you found. If it might be mine, say so. Pass on any "Skipped" and "COULD NOT CHECK" lines. Then ask once: the safe ones as one option, the rest grouped by what they are, at most 4 options. Nothing found: say so and stop.
-3. `L clean ID ...` with exactly what I picked (`leftovers:safe` is every safe one the scan printed). It proves each again and moves it to the Trash. Report anything that came back NOT DONE; don't work around it.
+3. `L clean ID ...` with exactly what I picked (`leftovers:safe` is every safe one the scan printed). It proves each again and moves it to the Trash. Report anything that came back NOT DONE; don't work around it. If I ask later where something went, `~/.claude/declutter/log.jsonl` has the old path of everything it moved.
 
 Running programs, worktrees, scratchpads and old chats are the sweep skill's job.

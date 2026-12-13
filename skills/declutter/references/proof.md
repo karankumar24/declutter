@@ -9,6 +9,11 @@
 
 Try each that could apply before calling something dead. Search for the bare name, not just the import path, with `git grep -n --untracked <name>` from the top of the repo. It covers hidden files such as `.eslintrc.json` and `.github/`, which `rg` skips unless you add `--hidden`. Without `--untracked` it misses new files that aren't committed yet, and from a subfolder it searches only that folder.
 
+That search still skips two places. Look there too before you call code dead:
+
+- **Files git ignores,** such as `.env` and generated code: `git grep -l --untracked --no-exclude-standard <name> -- ':(exclude,glob)**/node_modules/**'`, with the same kind of exclude for `dist`, `.venv` and other installed or built folders. `-l` prints only file names, so nothing secret from `.env` ends up in the chat.
+- **Other branches and stashes:** `git grep -l <name> $(git for-each-ref --format='%(refname)' refs/heads refs/remotes refs/stash)`. Every branch that still has the code itself shows up; what counts is a file that *uses* it. Used only there means someone is working on it: ask. Deleting it would merge without a conflict and break their code.
+
 - **Paths built from strings:** ``import(`./pages/${name}`)``, `require(dir + file)`, `glob("handlers/*")`, `fs.readdir` on its folder, `importlib.import_module`, `getattr`, `const_get`. Look for code that loads from the folder, not for the file's name.
 - **Conventions:** frameworks call files by where they sit (routes, pages, middleware, migrations, `conftest.py`, `*.stories.*`, `*.d.ts`). Nothing imports them.
 - **Config and manifests:** `package.json` (`bin`, `exports`, `main`, `scripts`, `sideEffects`), plugin names without their prefix (`"react"` for `eslint-plugin-react`), `pyproject.toml` entry points, tsconfig paths, Dockerfiles, CI, cron, `vercel.json`.
