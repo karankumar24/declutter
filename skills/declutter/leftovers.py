@@ -9,15 +9,19 @@ it has been quiet. "ask": one of those could not be shown. "keep": in use or pro
 """
 import argparse
 import datetime as dt
+import fnmatch
 import gzip
 import json
 import os
 from pathlib import Path
 import re
+import shlex
+import stat
 import sys
 import time
+from urllib.parse import quote, unquote
 import zipfile
-from urllib.parse import quote
+import zlib
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # python3 -I leaves the script's own folder out
@@ -31,25 +35,31 @@ BIG_REBUILD = 50e6   # bytes; smaller build output is not worth a question
 ROWS = 25            # rows printed per verdict without --all
 
 # Never offered, whatever the proof: secrets, settings, notes for the next session, databases, archives, and work files of creative apps.
-_PRIVATE = r"tokens?|secrets?|passwords?|passwd|credentials?|recovery|seed|wallet|cookies?|auth|kubeconfig|keys?|backup|service[_-]?account"
+_SECRET = r"tokens?|secrets?|passwords?|passwd|credentials?|api[_-]?keys?|mnemonic|kubeconfig|service[_-]?account"  # by any name but a page's or picture's
+_MAYBE = r"recovery|seed|wallet|vault|cookies?|auth|keys?|backup"  # only as a data file: "backup.png" is a picture
 PROTECTED = re.compile(
-    r"(?:^|/)(?:\.env[^/]*|\.dev\.vars|\.mcp\.json|\.(?:npmrc|netrc|pypirc|htpasswd|pgpass|envrc|direnv|git|claude|vscode|idea|husky|githooks|sweep-keep)"
-    r"|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*(?:deploy|private|secret|signing)[_-]?key[^/]*|AuthKey_[^/]*|secrets?|credentials?"
-    r"|(?:[^/]*[^a-z/])?(?:" + _PRIVATE + r")(?:[^a-z/][^/]*)?\.(?:json|txt|ya?ml|toml|ini|cfg|csv|md)"
+    r"(?:^|/)(?:\.env[^/]*|[^/]*\.env|\.dev\.vars|\.mcp\.json|\.(?:npmrc|netrc|pypirc|htpasswd|pgpass|envrc|direnv|git|claude|vscode|idea|husky|githooks|sweep-keep)"
+    r"|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*(?:deploy|private|secret|signing)[_-]?key[^/]*|AuthKey_[^/]*|[^/]*secrets(?:\.[^/]*)?|wg\d+\.conf"
+    r"|(?:[^/]*[^a-z/])?(?:" + _SECRET + r")(?:[^a-z/][^/]*)?(?<!\.css)(?<!\.scss)(?<!\.png)(?<!\.jpg)(?<!\.svg)(?<!\.gif)(?<!\.webp)(?<!\.html)(?<!\.js)(?<!\.ts)(?<!\.tsx)(?<!\.jsx)(?<!\.py)"
+    r"|(?:[^/]*[^a-z/])?(?:" + _MAYBE + r")(?:[^a-z/][^/]*)?\.(?:json|txt|ya?ml|toml|ini|cfg|csv|md)"
     r"|[^/]*hand-?off[^/]*|memory|graphify-out|CLAUDE[^/]*\.md|AGENTS\.md|project\.json"
-    r"|[^/]*\.(?:pem|key|p8|p12|pfx|ppk|jks|keystore|gpg|asc|kdbx|ovpn|mobileprovision|cer|crt|tfstate|tfvars)(?:\.[^/]*)?"
-    r"|[^/]*\.(?:sql|dump|pgdump|rdb|realm|parquet|db\d?|sqlite\d?|duckdb)(?:-(?:wal|shm|journal))?"
+    r"|[^/]*\.(?:pem|key|p8|p12|pfx|ppk|jks|keystore|gpg|asc|kdbx|ovpn|mobileprovision|cer|crt|tfstate|tfvars|jwt|har)(?:\.[^/]*)?"
+    r"|[^/]*\.(?:sql|dump|pgdump|rdb|realm|parquet|db\d?|sqlite\d?|duckdb|mbox)(?:-(?:wal|shm|journal))?"
     r"|[^/]*\.(?:zip|tar|tgz|gz|bz2|xz|zst|7z|rar|dmg|iso|pt|pth|ckpt|safetensors|onnx|gguf|h5|npz)"
     r"|[^/]*\.(?:ipynb|docx?|xlsx?|pptx?|pages|numbers|prproj|aep|drp|fcpbundle|fcpxml|blend\d?|c4d|max|m[ab]|psd|psb|ai|sketch|fig|xd|indd|afdesign|afphoto|kra|xcf"
-    r"|logicx|als|band|flp|ptx|aup3|photoslibrary))(?:/|$)", re.I)
+    r"|logicx|als|band|flp|ptx|aup3|photoslibrary|skp|dng|cr[23]|nef|arw|raf))(?:/|$)", re.I)
+DATA = re.compile(r"\.(?:csv|tsv|jsonl|ndjson|npy|pkl|pickle|bin|mat|rds|feather|arrow|geojson)$", re.I)  # may be slow or impossible to make again
 PACKAGES = {"node_modules", ".venv", "venv", "Pods"}
 CACHES = {".next", ".nuxt", ".svelte-kit", ".turbo", ".parcel-cache", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "DerivedData", ".gradle"}
 BUILDS = {"dist", "build", "out", "output", "target", "vendor", "coverage", ".cache", "static-build"}  # or somebody's real work
-# What shows that a command made a file: the file is its output. Merely naming it proves nothing: it may have read it, waited for it,
-# copied it or changed it. {} is the file's name, with whatever path stands before it.
-OUTPUT = r"""(?:(?<![0-9&<=-])>{{1,2}}\s*|\btee\s+(?:-a\s+)?|\s-o\s*|\s--?(?:o|out|output|outfile|outdir|dest|save|screenshot)[\w-]*[=\s]\s*)["']?(?:[^\s"'=]*/)?{}"""
-BRINGS = re.compile(r"(?:^|[\s;&|(`'\"/])(?:cp|mv|ln|install|rsync|ditto|scp|pbpaste|unzip|tar|gunzip|gzip|zcat|7z|rclone|curl|wget|aws|gsutil|dd|sort|base64|openssl"
-                    r"|yt-dlp|git|gh)(?=\s|$)|\bcat\s+[^<>|;&\n]*[^<>|;&\s]\s*>|(?:^|\s)(?:perl|sed|ruby)\s[^|;]*-\w*i|shutil|copyfile", re.I)
+# What shows that a command made a file: the file is its output, at exactly that path. Merely naming it proves nothing: the command may
+# have read it, waited for it, copied it or changed it in place.
+OUTPUT_FLAGS = {"-o", "--out", "--output", "--outfile", "--out-file", "--output-file", "--outputfile", "--screenshot"}
+READERS = {"grep", "egrep", "rg", "ls", "find", "ssh", "ps", "set", "open", "optipng", "exiftool"}  # "-o" means something else there
+BRINGS = re.compile(r"(?:^|[\s;&|(`'\"/])(?:cp|mv|ln|install|rsync|ditto|scp|pbpaste|unzip|tar|gunzip|gzip|zcat|7z|rclone|curl|wget|aws|gsutil|gcloud|kubectl|dd|sort|base64"
+                    r"|openssl|ssh-keygen|yt-dlp|git|gh|op|security|osascript|screencapture|rm|rmdir|trash|unlink)(?=\s|$)|\bvercel\s+env\b"
+                    r"|\bcat\s+[^<>|;&\n]*[^<>|;&\s]\s*>|(?:^|\s)(?:perl|sed|ruby)\s[^|;]*-\w*i|shutil|copyfile", re.I)
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?\n\s*\2(?=\n|$)", re.S)
 YOURS = re.compile(r"^(?:IMG|DSC|DSCN|PXL|MVI|GOPR|VID)[_-]?\d|^(?:Screenshot|Screen Shot|Screen Recording|Photo|Scan|WhatsApp) |^CleanShot ", re.I)  # named by a camera or the Mac
 
 
@@ -113,7 +123,11 @@ def untracked(repo, spots):
         if name in BUILDS and not guarded and within:
             units[rel] = ignored
             continue
-        kids = [f"{rel}/{n}" for n in os.listdir(full)]
+        try:
+            kids = [f"{rel}/{n}" for n in os.listdir(full)]
+        except OSError:
+            units[rel] = ignored  # kept later, because parts of it cannot be read
+            continue
         if guarded or not within or any(os.path.isdir(os.path.join(repo, k)) for k in kids):
             todo.update(dict.fromkeys(kids, ignored))  # judge the parts: one may be protected or in use while its neighbour is not
         elif kids:
@@ -125,18 +139,56 @@ def files_in(full):
     return [full] if not os.path.isdir(full) else [os.path.join(d, n) for d, _, names in os.walk(full) for n in names if n != ".DS_Store"]
 
 
+def outputs(command, cwd):
+    """Full paths a command writes, for those it does not also name before or beside that. Follows a plain "cd". Anything that cannot
+    be read for certain (variables, patterns, loops) gives nothing."""
+    if BRINGS.search(command):
+        return set()
+    lexer = shlex.shlex(HEREDOC.sub(r" \3", command).replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lexer.whitespace_split, lexer.commenters = True, ""
+    try:
+        words = list(lexer)
+    except ValueError:
+        return set()
+    out, seen, at, i = set(), [], cwd, 0
+    while i < len(words):
+        end = next((j for j in range(i, len(words)) if set(words[j]) <= set(";&|()")), len(words))
+        part, i = words[i:end], end + 1
+        if part[:1] == ["cd"]:
+            if len(part) != 2 or re.search(r"[$*?`{]|^-", part[1]):
+                return out
+            at = os.path.join(at, os.path.expanduser(part[1]))
+            continue
+        targets, rest, k = [], [], 0
+        program = os.path.basename(part[0]) if part else ""
+        while k < len(part):
+            flag, eq, value = part[k].partition("=")
+            after = part[k + 1] if k + 1 < len(part) else ""
+            if set(part[k]) <= set("<>&") and ">" in part[k]:
+                targets, k = [*targets, after], k + 1
+            elif flag in OUTPUT_FLAGS and program not in READERS and (eq or flag != "--screenshot"):
+                targets, k = [*targets, value if eq else after], k + (not eq)
+            elif program == "tee" and k and not part[k].startswith("-"):
+                targets.append(part[k])
+            else:
+                rest.append(value if eq else part[k])
+            k += 1
+        full = lambda w: same_name(os.path.realpath(os.path.join(at, os.path.expanduser(w))))  # noqa: E731
+        seen += [full(w) for w in rest if w]
+        out |= {full(t) for t in targets if t and not re.search(r"[$*?`{]", t)} - set(seen)
+    return out
+
+
 class Calls:
-    """Claude's tool calls that name any of these files or folders, each with when it started and ended. A chat also holds listings
-    of files Claude only saw, so nothing but calls counts, and a call that failed or was refused made nothing."""
+    """Claude's tool calls that name any of these files, each with when it started and ended, and the files the owner named. A chat
+    also holds listings of files Claude only saw, so nothing but calls counts, and a call that failed or was refused made nothing."""
 
     def __init__(self, names):
-        self.wrote, self.ran = {}, []
-        names = {same_name(n) for n in names if n}
-        if not names:
-            return
-        self.names, self.spaced = names, [n for n in names if len(self.words(n)) > 1]
+        self.wrote, self.made, self.named, self.spoken = {}, {}, {}, set()  # by path, by path, by file name, file names
+        self.names = {same_name(n) for n in names if n}
+        self.spaced = [n for n in self.names if len(self.words(n)) > 1]
         root = claude_dir() / "projects"
-        for f in (*root.glob("*/*.jsonl"), *root.glob("*/*/subagents/**/*.jsonl")):
+        for f in (*root.glob("*/*.jsonl"), *root.glob("*/*/subagents/**/*.jsonl")) if self.names else ():
             try:
                 self._read(f)
             except OSError:
@@ -146,12 +198,9 @@ class Calls:
     def words(text):
         return re.findall(r"[^\s/'\"`=;|&()<>{},:]+", text)
 
-    def _matters(self, call):
-        path = call.get("file_path") or call.get("notebook_path")
-        if path:
-            return same_name(os.path.basename(path)) in self.names
-        text = same_name(call.get("command") or "")
-        return not self.names.isdisjoint(self.words(text)) or any(n in text for n in self.spaced)
+    def mentioned(self, text):
+        text = same_name(text)
+        return self.names.intersection(self.words(text)) | {n for n in self.spaced if n in text}
 
     def _read(self, f):
         waiting = {}
@@ -159,58 +208,59 @@ class Calls:
             for line in lines:
                 if len(line) > 5_000_000:
                     continue  # pictures and whole prompts, never a call
-                if b'"type":"tool_use"' in line:
-                    for d, when, b in self._blocks(line, "tool_use"):
-                        if isinstance(b.get("input"), dict) and self._matters(b["input"]):
-                            waiting[b.get("id")] = (when, b, d.get("cwd") or "/")
-                elif waiting and (m := re.search(rb'"tool_use_id":"([^"]+)"', line)) and m[1].decode() in waiting:
-                    for d, when, b in self._blocks(line, "tool_result"):
-                        call = waiting.pop(b.get("tool_use_id"), None)
-                        if call and not b.get("is_error"):
-                            self._keep(*call, when, b, d.get("toolUseResult"))
+                try:
+                    self._line(line, waiting)
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue  # a damaged or foreign line proves nothing
+
+    def _line(self, line, waiting):
+        if b'"type":"tool_use"' in line:
+            for d, when, b in self._blocks(line, "tool_use"):
+                call = b.get("input") if isinstance(b.get("input"), dict) else {}
+                path, command = call.get("file_path") or call.get("notebook_path"), call.get("command")
+                named = self.mentioned(os.path.basename(path)) if isinstance(path, str) else self.mentioned(command) if isinstance(command, str) else ()
+                if named:
+                    waiting[b.get("id")] = (when, b, d.get("cwd") or "/", named)
+        elif b'"tool_use_id"' in line:
+            for d, when, b in self._blocks(line, "tool_result") if waiting else ():
+                call = waiting.pop(b.get("tool_use_id"), None)
+                if call and not b.get("is_error"):
+                    self._keep(*call, when, b, d.get("toolUseResult"))
+        elif b'"type":"user"' in line:
+            said = json.loads(line)["message"]["content"]
+            self.spoken |= self.mentioned(said if isinstance(said, str) else " ".join(b.get("text", "") for b in said if isinstance(b, dict)))
 
     @staticmethod
     def _blocks(line, kind):
-        try:
-            d = json.loads(line)
-            when = dt.datetime.fromisoformat(d["timestamp"].replace("Z", "+00:00")).timestamp()
-            return [(d, when, b) for b in d["message"]["content"] if isinstance(b, dict) and b.get("type") == kind]
-        except (ValueError, KeyError, TypeError, AttributeError):
-            return []
+        d = json.loads(line)
+        when = dt.datetime.fromisoformat(d["timestamp"].replace("Z", "+00:00")).timestamp()
+        return [(d, when, b) for b in d["message"]["content"] if isinstance(b, dict) and b.get("type") == kind]
 
-    def _keep(self, start, block, cwd, end, result, extra):
+    def _keep(self, start, block, cwd, named, end, result, extra):
         call = block.get("input") or {}
         path = call.get("file_path") or call.get("notebook_path")
-        if block.get("name") == "Write" and path:
-            new = extra.get("type") == "create" if isinstance(extra, dict) and "type" in extra else "created" in json.dumps(result.get("content"))[:300]
+        if path:
+            new = block.get("name") == "Write" and (extra.get("type") == "create" if isinstance(extra, dict) and "type" in extra else
+                                                    "created" in json.dumps(result.get("content"))[:300])
             self.wrote.setdefault(same_name(os.path.realpath(os.path.join(cwd, path))), []).append((start, end, new))
-        elif block.get("name") in ("Edit", "NotebookEdit") and path:
-            self.wrote.setdefault(same_name(os.path.realpath(os.path.join(cwd, path))), []).append((start, end, False))
-        elif isinstance(call.get("command"), str) and not call.get("run_in_background"):
-            self.ran.append((start, end, call["command"]))
-
-    def naming(self, rel, folder=False):
-        """[(start, end, whether the path is the command's output)] of commands that name it. "old-report.md" does not name
-        "report.md", and "--out shots/a.png" vouches for that one file, not for everything in shots."""
-        name = re.escape(os.path.basename(rel))
-        after = r"(?![\w-]|\.\w" + ("|/[^/]*[^/ ]" if folder else "") + ")"
-        word, output = re.compile(rf"(?<![\w.-]){name}{after}", re.I), re.compile(OUTPUT.format(name) + after, re.I)
-        low = os.path.basename(rel).casefold()
-        return [(start, end, bool(output.search(text)) and not BRINGS.search(text)) for start, end, text in self.ran if low in text.casefold() and word.search(text)]
+            return
+        for name in named:
+            self.named.setdefault(name, []).append((start, end))
+        for full in () if call.get("run_in_background") else outputs(call["command"], cwd):
+            self.made.setdefault(full, []).append((start, end))
 
 
 class Maker:
-    """Who made a file: Claude, if it appeared while one of Claude's calls that names it was running, and nobody changed it since."""
+    """Who made a file: Claude, if it appeared while one of Claude's calls that writes exactly that path was running, and nobody
+    changed it since."""
 
     def __init__(self, calls, repo):
         self.calls, self.repo = calls, repo
 
     def proof(self, rel):
         """(made by Claude, in words). In a folder every file needs the proof: someone may have put their own next to Claude's."""
-        full = os.path.join(self.repo, rel)
-        files = files_in(full)
-        around = self.calls.naming(rel, folder=True) if os.path.isdir(full) else []
-        verdicts = [(f, *self._one(f, around)) for f in files]
+        files = files_in(os.path.join(self.repo, rel))
+        verdicts = [(f, *self._one(f)) for f in files]
         strangers = [(f, words) for f, made, words in verdicts if not made]
         if not strangers:
             return bool(files), verdicts[0][2] if files else "it is empty"
@@ -219,26 +269,28 @@ class Maker:
         names = ", ".join(os.path.basename(f) for f, _ in strangers[:8]) + (" …" if len(strangers) > 8 else "")
         return False, f"{len(strangers)} of its {len(files)} files may not be Claude's: {names} ({strangers[0][1]})"
 
-    def _one(self, full, around):
+    def _one(self, full):
         try:
             st = os.lstat(full)
         except OSError:
             return False, "it vanished while we looked"
+        name, path = same_name(os.path.basename(full)), same_name(os.path.realpath(full))
         if YOURS.search(os.path.basename(full)):
             return False, "its name looks like your own photo or screenshot"
         born, changed = getattr(st, "st_birthtime", None), st.st_mtime
-        writes = self.calls.wrote.get(same_name(os.path.realpath(full)), [])
-        runs = [*self.calls.naming(os.path.relpath(full, self.repo)), *around]
+        writes, runs = self.calls.wrote.get(path, []), self.calls.named.get(name, [])
         during = lambda t, start, end: t is not None and start - SLACK <= t <= end + SLACK  # noqa: E731
         created = [(s, e) for s, e, new in writes if new and during(born if born is not None else s, s, e)]
         # Without a creation time (Linux) a command proves nothing: it may have changed a file that was there before.
-        created += [(s, e) for s, e, could in runs if could and during(born, s, e)]
+        created += [(s, e) for s, e in self.calls.made.get(path, []) if during(born, s, e)]
         if created:
             if not any(during(changed, s, e) for s, e in created):  # even a later edit by Claude may sit on top of one by you
                 return False, "Claude made it, but it was changed later, maybe by you"
+            if name in self.calls.spoken:
+                return False, "Claude made it, and you named it in a chat, so you may want to keep it"
             return True, f"Claude made it on {time.strftime('%b %-d', time.localtime(created[-1][0]))}"
-        if any(during(born, s, e) for s, e, _ in runs):
-            return False, "it appeared while a command of Claude's that names it ran, but not as that command's output, so it may be yours"
+        if any(during(born, s, e) for s, e in runs):
+            return False, "it appeared while a command of Claude's that names it ran, but nothing shows that command made it, so it may be yours"
         if writes or runs:
             return False, "Claude's commands mention it, but nothing shows Claude made it"
         return False, "nothing shows Claude made it; it may be yours"
@@ -254,114 +306,208 @@ def came_from_outside(paths):
     return out
 
 
-def private_key(paths):
-    """The first file that holds a private key, whatever it is called."""
+SECRET = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY|\bsk_live_\w{10}|\bsk-ant-\w|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_\w{30}|\bxox[abps]-\w")
+
+
+def holds_secret(paths):
+    """The first file that holds a private key or an access token, whatever it is called."""
     for path in paths:
         try:
-            with open(path, "rb") as f:
-                if re.search(rb"private[ _]key", f.read(4096), re.I):
-                    return path
+            if stat.S_ISREG(os.stat(path).st_mode):  # reading a pipe would wait forever
+                with open(path, "rb") as f:
+                    if SECRET.search(f.read(5_000_000)):
+                        return path
         except OSError:
             continue
     return None
 
 
 class Mentions:
-    """What in a project names a file: everything git tracks or would track, and the ignored places that still matter. The project
-    is read once for all its leftovers."""
+    """What names a file: everything git tracks or would track, small ignored text files, the repos around and inside this one, and the
+    few places outside that run things. All of it is read once for all the leftovers of a project."""
 
-    OPAQUE = re.compile(r"\.(?:blend|aep|psd|psb|ai|xd|drp|indd|sketch|fig|fcpbundle|logicx|als|pages|key|numbers)(?:/|$)", re.I)
+    OPAQUE = re.compile(r"\.(?:blend|aep|psd|psb|ai|xd|drp|indd|sketch|fig|fcpbundle|logicx|als|pages|key|numbers|flp|band|max|m[ab]|c4d|afdesign|afphoto|skp|kra|xcf)(?:/|$)", re.I)
+    MEDIA = re.compile(r"\.(?:png|jpe?g|gif|webp|avif|heic|tiff?|bmp|ico|mp[34]|m4[av]|mov|webm|avi|mkv|wav|flac|ogg|woff2?|ttf|otf|eot|zip|t?gz|bz2|xz|7z|wasm|so|dylib|a|o|class|jar|pyc)$", re.I)
     ZIPPED = (".docx", ".pptx", ".xlsx")
+    PROSE = (".md", ".mdx", ".txt", ".rst", ".adoc")
     CHUNK = 16_000_000
+    SMALL = 1_000_000  # bytes; bigger ignored files are output, not something that uses a file
+    MANY = 5000
 
     def __init__(self, g, repo, units):
-        self.g, self.repo = g, repo
-        self.words = {rel: self.spellings(rel) for rel in units}
-        everything = {w for ws in self.words.values() for w in ws}
-        simple = {w for w in everything if self.tokens(w) == {w}}
-        odd = everything - simple  # with spaces, quotes or a slash: these need a plain text search
-        self.hits = {w: [] for w in everything}  # word: [(file, "note" for what the next session reads, else "")]
-        self.unread, self.opaque = [], None
-        shared, ok = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-        every, ok_too = git(repo, "ls-files", "-z", "--cached", "--others")
+        self.g, self.repo, self.unread, self.opaque, self.unsearched = g, repo, [], None, 0
+        self.full, self.loose, self.around = {}, {}, {}  # word: items. Whole names; names without extension; folders above
+        self.hits = {rel: {} for rel in units}  # item: {file that names it: (kind of file, whether it was the whole name)}
+        for rel in units:
+            self._spell(rel)
+        self.names = sorted({(n, rel) for rel in units for n in self._files(rel)})
+        for path, kind in self._files_to_read():
+            try:
+                for text in self.read(path):
+                    self._search(path, kind, text)
+            except (OSError, EOFError, zipfile.BadZipFile, zlib.error):
+                self.unread.append(os.path.relpath(path, repo))
+        self.outside = ""
+        for name in (".zshrc", ".zprofile", ".zshenv", ".bashrc", ".bash_profile", ".profile", ".claude/settings.json", ".claude/settings.local.json", ".claude/CLAUDE.md"):
+            try:
+                self.outside += "\n" + (home() / name).read_text(encoding="utf-8", errors="replace").replace("~/", f"{home()}/").replace("$HOME", str(home()))
+            except OSError:
+                continue
+
+    def _files(self, rel):
+        full = os.path.join(self.repo, rel)
+        return {same_name(os.path.basename(f)) for f in files_in(full)} | {same_name(os.path.basename(rel))}
+
+    def _spell(self, rel):
+        """How a project could name this item: each file name whole, or without its extension as imports do, or in a web address; and the
+        folders it is in, for code that reads a whole folder."""
+        def add(where, word):
+            if len(word) > 2:
+                where.setdefault(same_name(word), set()).add(rel)
+        folder = os.path.isdir(os.path.join(self.repo, rel))
+        for name in self._files(rel):
+            whole = "." in name[1:] or not folder
+            for x in {name, quote(name), quote(name, safe="()")}:
+                add(self.full if whole and len(x) > 4 else self.loose, x)
+            add(self.loose, name)
+            add(self.loose, os.path.splitext(name)[0])
+            add(self.loose, name.split(".")[0])  # types.d.ts
+            add(self.full if len(name) > 6 else self.loose, re.sub(r"@\dx(?=\.)", "", name))  # logo@2x.png
+        if folder:
+            for x in (f"{os.path.basename(rel)}/", f"/{os.path.basename(rel)}"):
+                add(self.full, x)
+        for parent in Path(rel).parts[:-1]:
+            add(self.around, parent)
+
+    def _files_to_read(self):
+        repo, files = self.repo, {}
+        listed, ok = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+        ignored, ok_too = git(repo, "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
         if not (ok and ok_too):
             raise RuntimeError("git could not list its files")
-        shared = {x for x in shared.split("\0") if x}
         hooks, _ = run("git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-path", "hooks")  # git() hides them on purpose
-        files = [(str(h), "") for h in Path(hooks.strip() or f"{repo}/.git/hooks").glob("*") if h.suffix != ".sample"]
-        files += [(str(f), "memory") for f in claude_dir().glob("projects/*/memory/*.md")]
-        for x in dict.fromkeys(every.split("\0")):
-            note = "handoff" if re.search(r"hand-?off", x, re.I) and "node_modules/" not in x else ""
+        files.update((str(h), "") for h in Path(hooks.strip() or f"{repo}/.git/hooks").glob("*") if h.suffix != ".sample")
+        own = re.sub(r"[^A-Za-z0-9]", "-", repo)  # how Claude Code names a project's folder
+        for f in claude_dir().glob("projects/*/memory/**/*.md"):
+            files[str(f)] = "memory" if f.relative_to(claude_dir() / "projects").parts[0].startswith(own) else "other memory"
+        above, _ = git(repo, "rev-parse", "--show-superproject-working-tree")
+        inner, _ = git(repo, "ls-files", "-z", "--stage")
+        related = [above] if above else []
+        related += [os.path.join(repo, x.split("\t", 1)[1]) for x in inner.split("\0") if x.startswith("160000 ")]
+        for other in related:
+            names, _ = git(other, "ls-files", "-z", "--cached")
+            files.update((os.path.join(other, x), "") for x in names.split("\0") if x and not self.OPAQUE.search(x))
+        extra = []
+        for x in ignored.split("\0"):
+            parts = x.split("/")
+            if x and not (PACKAGES | CACHES | BUILDS).intersection(parts[:-1]) and parts[-1] != ".DS_Store":
+                path = os.path.join(repo, x)
+                important = re.match(r"(?:.*/)?(?:\.(?:claude/|vscode/|env|mcp\.json|vercel/project)|CLAUDE[^/]*\.md|AGENTS[^/]*\.md)|.*hand-?off", x, re.I)
+                if important or x.lower().endswith((".prproj", *self.ZIPPED)) or self.OPAQUE.search(x):
+                    listed += "\0" + x
+                elif not self.MEDIA.search(x) and os.path.isfile(path) and os.path.getsize(path) <= self.SMALL:
+                    extra.append(path)
+        self.unsearched = max(0, len(extra) - self.MANY)
+        files.update((p, "ignored") for p in extra[:self.MANY])
+        for x in listed.split("\0"):
             if self.OPAQUE.search(x):
                 self.opaque = self.opaque or x
-            elif x and (x in shared or note or x.lower().endswith((".prproj", *self.ZIPPED))
-                        or re.match(r"(?:.*/)?(?:\.(?:claude/|vscode/|env|mcp\.json|vercel/project)|CLAUDE[^/]*\.md|AGENTS[^/]*\.md)", x)):
-                files.append((os.path.join(repo, x), note))
-        for x, note in files:
-            if os.path.basename(x).endswith("ignore"):
-                continue
-            try:
-                for text in self.read(x):
-                    for w in simple & self.tokens(text) if text else ():
-                        self.hits[w].append((x, note))
-                    for w in odd:
-                        if w in text:
-                            self.hits[w].append((x, note))
-            except (OSError, EOFError, zipfile.BadZipFile):
-                self.unread.append(os.path.relpath(x, repo))
+            elif x and not os.path.basename(x).startswith("~$") and not x.endswith("ignore"):
+                files[os.path.join(repo, x)] = "handoff" if re.search(r"hand-?off", x, re.I) and "node_modules/" not in x else ""
+        return files.items()
+
+    def _search(self, path, kind, text):
+        more = unquote(re.sub(r"\\u([0-9a-f]{4})", lambda m: chr(int(m[1], 16)), text).replace("\\ ", " ").replace("\\n", "\n").replace("\\t", "\t"))
+        text += "\n" + same_name(more) if more != text else ""
+        prose = path.lower().endswith(self.PROSE)
+        if len(text) < self.SMALL // 4:
+            tokens = self.tokens(text)
+            alone = lambda word: word in tokens or (word in text and not self._plain(word))  # noqa: E731
+        else:  # splitting a huge file into words takes longer than looking for each
+            alone = lambda word: word in text and re.search(rf"(?<![\w-]){re.escape(word)}(?![\w-])", text)  # noqa: E731
+        for word, rels in self.full.items():
+            if word in text:
+                self._hit(rels, path, kind, True)
+        for word, rels in self.loose.items():
+            if alone(word):
+                self._hit(rels, path, kind, False)
+        for word, rels in self.around.items():
+            if word in text and (re.search(rf"""[/'"`]{re.escape(word)}(?![\w-])|(?<![\w-]){re.escape(word)}/""", text) if prose else alone(word)):
+                self._hit(rels, path, kind, False)
+        patterns, end = set(), r"[\s'\"`(),;=]"
+        for m in re.finditer(r"\*|%\d*[sdi]|\$\{", text):
+            before, after = re.split(end, text[max(0, m.start() - 100):m.start()])[-1], re.split(end, text[m.start():m.start() + 100], maxsplit=1)[0]
+            patterns.add(before + after)
+        for pattern in patterns:
+            last = re.sub(r"%\d*[sdi]|\$\{[^}]*\}?", "*", pattern).rsplit("/", 1)[-1]
+            if len(re.sub(r"\*|\.\w+$", "", last)) > 2:  # "*.png" alone could mean any picture
+                self._hit({rel for name, rel in self.names if fnmatch.fnmatchcase(name, last.replace("[", "[[]"))}, path, kind, False)
+
+    def _hit(self, rels, path, kind, whole):
+        for rel in rels:
+            if not inside_text(path, os.path.join(self.repo, rel)):
+                before = self.hits[rel].get(path, (kind, False))
+                self.hits[rel][path] = (kind, whole or before[1])
+
+    @classmethod
+    def _plain(cls, word):
+        return word in cls.tokens(word)
 
     @staticmethod
     def tokens(text):
-        """Every word of a text, also without its extension, since imports drop it, and without the marks around it."""
-        found = set(re.findall(r"[^\s/\\'\"`=;|&()<>{}\[\],:#?!*“”‘’«»—–…]+", text))
+        """Every word of a text, also the parts between dots, since imports use those, and without the marks around it."""
+        found = set(re.findall(r"[^\s/\\'\"`=;|&()<>{}\[\],:#?!*@“”‘’«»—–…→]+", text))
         found |= {w.strip("_~.") for w in found}
-        return found | {w.rsplit(".", 1)[0] for w in found if "." in w[1:]} if len(found) > 1 or "." not in text[1:] else found
-
-    def spellings(self, rel):
-        """How a project could name this path: its file names, also without the extension or URL-encoded, its folder, and the
-        folders above it where something reads a whole folder."""
-        full, name = os.path.join(self.repo, rel), os.path.basename(rel)
-        words = {name, os.path.splitext(name)[0]}
-        for parent in Path(rel).parts[:-1]:
-            words |= {f"'{parent}'", f'"{parent}"', f"`{parent}`", f"{parent}/*"}
-        if os.path.isdir(full):
-            for f in files_in(full):
-                words |= {os.path.basename(f), os.path.splitext(os.path.basename(f))[0]}
-        return sorted({same_name(w) for w in {*words, *map(quote, words)} if len(w) > 2})
+        dotted = [w for w in found if "." in w[1:]]
+        return found | {w.rsplit(".", 1)[0] for w in dotted} | {p for w in dotted for p in w.split(".")}
 
     def read(self, path):
-        """The text of a file in lower case, piece by piece. Nothing for binaries. A link's text is where it points."""
+        """The text of a file in lower case, piece by piece. Of a binary, whatever text it holds. A link's text is where it points."""
+        low = path.lower()
         if os.path.islink(path):
             yield same_name(os.readlink(path))
-        elif path.lower().endswith(self.ZIPPED):
-            with zipfile.ZipFile(path) as z:
-                yield same_name(" ".join(z.read(n).decode("utf-8", "replace") for n in z.namelist() if n.endswith((".xml", ".rels"))))
-        elif os.path.isfile(path):
-            with (gzip.open if path.lower().endswith(".prproj") else open)(path, "rb") as f:
+        elif not os.path.isfile(path) or self.MEDIA.search(path):
+            return
+        else:
+            with open(path, "rb") as f:
+                start = f.read(8192)
+            if low.endswith(self.ZIPPED) and start and not start.startswith(b"version https://git-lfs"):
+                with zipfile.ZipFile(path) as z:
+                    yield same_name(" ".join(z.read(n).decode("utf-8", "replace") for n in z.namelist() if n.endswith((".xml", ".rels"))))
+                return
+            with (gzip.open if low.endswith(".prproj") and start[:2] == b"\x1f\x8b" else open)(path, "rb") as f:
                 tail = b""
                 while data := f.read(self.CHUNK):
-                    if not tail and b"\0" in data[:8192]:
-                        return
                     yield same_name((tail + data).decode("utf-8", "replace"))
+                    if b"\0" in data[:8192]:
+                        yield same_name((tail + data).decode("utf-16-le", "replace"))
                     tail = data[-2000:]  # a name cut in two by the end of a piece
 
     def of(self, rel):
-        """(hard reasons, soft reasons)."""
-        full, hard, soft = os.path.join(self.repo, rel), [], []
-        found = {hit for w in self.words[rel] for hit in self.hits[w] if not inside_text(hit[0], full)}
-        named = {kind: sorted(os.path.relpath(x, self.repo) if kind != "memory" else os.path.basename(x) for x, k in found if k == kind) for kind in ("handoff", "memory", "")}
-        if named["handoff"]:
-            hard.append(f"a handoff names it ({named['handoff'][0]})")
-        if named["memory"]:
-            hard.append(f"Claude's memory names it ({named['memory'][0]})")
-        if self.unread:
-            hard.append(f"{self.unread[0]} could not be searched, and may name it")
-        users = named[""]
+        """(hard reasons, soft reasons). Being named in full by a handoff or Claude's memory is hard: the next session needs it. A bare
+        word there, like "home" for home.png, is only a reason to ask."""
+        hard, soft, users = [], [], []
+        for path, (kind, whole) in sorted(self.hits[rel].items()):
+            name = os.path.relpath(path, self.repo) if "memory" not in kind else os.path.basename(path)
+            if whole and kind == "handoff":
+                hard.append(f"a handoff names it ({name})")
+            elif whole and "memory" in kind:
+                hard.append(f"Claude's memory names it ({name})")
+            elif kind != "other memory":
+                users.append(f"{name} (ignored by git too)" if kind == "ignored" else f"Claude's memory ({name})" if kind == "memory" else name)
         if users:
             soft.append("named in " + ", ".join(users[:3]) + (f" and {len(users) - 3} more files" if len(users) > 3 else ""))
+        if guard.naming(os.path.join(self.repo, rel))(self.outside):
+            soft.append("named in your shell or Claude settings")
+        if self.unread:
+            soft.append(f"{self.unread[0]} could not be searched, and may name it")
         if self.opaque:
             soft.append(f"{self.opaque} cannot be searched, and may use it")
-        return hard, soft
+        if self.unsearched:
+            soft.append(f"{self.unsearched} ignored files were too many to search")
+        if len(os.path.splitext(os.path.basename(rel))[0]) < 3:
+            soft.append("its name is too short to search for")
+        return hard[:1], soft
 
 
 def look(folders):
@@ -433,15 +579,18 @@ def find(g, repo, units, calls):
         if any(rel in c and inside(g.cwds.get(p, "/"), repo) for p, c in g.commands):
             hard.append("a running program was started with it")
         if rebuilt:
-            soft.append("a fresh install downloads it again" if name in PACKAGES else "a cache the next build makes again" if name in CACHES else
+            recipe = any(os.path.exists(os.path.join(os.path.dirname(full), x)) for x in ("package.json", "requirements.txt", "pyproject.toml", "Podfile", "uv.lock"))
+            soft.append(("a fresh install downloads it again" if recipe else "no list of packages next to it, so nothing shows it could be installed again") if name in PACKAGES else "a cache the next build makes again" if name in CACHES else
                         "looks like build output, contents not checked: look inside, and make sure the project's own build makes it")
         else:
             if not ignored:
                 soft.append("not committed and not ignored by git, so it may be unfinished work")
             made, words = maker.proof(rel)
             (proof if made else soft).append(words)
-            if (key := private_key(files_in(full))):
-                hard.append(f"{os.path.basename(key)} holds a private key")
+            if (key := holds_secret(files_in(full))):
+                hard.append(f"{os.path.basename(key)} holds a private key or an access token")
+            if (data := next((f for f in files_in(full) if DATA.search(f)), None)):
+                soft.append(f"{os.path.basename(data)} is data, which may be slow or impossible to make again")
             named, users = mentions.of(rel)
             hard += named
             soft += users
@@ -503,8 +652,12 @@ def scan(args):
     if not shown and not unchecked:
         lines.append("Nothing to clean in the projects that were checked.")
     plan = dict(folders=args.folders, items=items, skipped=skipped, unchecked=unchecked, shown=shown)
-    guard.save_plan(guard.plan_file(state("")), plan)
-    print(json.dumps(plan, indent=1) if args.json else "\n".join(lines))
+    print(json.dumps(plan, indent=1) if args.json else "\n".join(lines), flush=True)  # first: the disk may be too full to save anything
+    try:
+        guard.save_plan(guard.plan_file(state("")), plan)
+    except OSError as e:
+        print(f"\nThis scan could not be saved ({e}), so `clean` will not work until there is room.", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -534,11 +687,15 @@ def clean(args):
         done = outcome == "in the Trash"
         good, freed = good + done, freed + (was["bytes"] if done else 0)
         print(f"{'done' if done else 'NOT DONE'}  {key}  {was['title']}: {outcome}", flush=True)
-        guard.record(state("log.jsonl"), dict(when=time.strftime("%Y-%m-%d %H:%M:%S"), what=was["title"], paths=was["paths"], why=was["why"], outcome=outcome))
+        try:
+            guard.record(state("log.jsonl"), dict(when=time.strftime("%Y-%m-%d %H:%M:%S"), what=was["title"], paths=was["paths"], why=was["why"], outcome=outcome))
+        except OSError as e:
+            print(f"  (not written to the log: {e})", file=sys.stderr)
     for r in before:
         if state_of(r) != before[r]:
             print(f"WARNING: tracked files in {short(r)} changed while this ran. Nothing here touches tracked files; check what else is working there.")
-    print(f"\n{good} of {len(picked)} done, {size(freed)}. Space comes back when the Trash is emptied.")
+    print(f"\n{good} of {len(picked)} done, {size(freed)}. Space comes back when the Trash is emptied. "
+          f"Where each file was is in {short(state('log.jsonl'))}.")
     return 0
 
 
@@ -552,6 +709,8 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     sub.add_parser("clean").add_argument("ids", nargs="+", metavar="ID", help="ids from the last scan, or leftovers:safe")
     args = ap.parse_args(argv)
+    if args.do == "scan":
+        args.folders = [os.path.abspath(os.path.expanduser(f)) for f in args.folders]  # clean may run from another folder
     os.nice(10)
     return scan(args) if args.do == "scan" else clean(args)
 

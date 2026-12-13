@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -64,6 +65,7 @@ class Leftovers(unittest.TestCase):
     def put(self, rel, text="x" * 3000, days=9):
         f = self.repo / rel
         f.parent.mkdir(parents=True, exist_ok=True)
+        f.unlink(missing_ok=True)  # or it keeps the creation time of the case before
         f.write_text(text)
         self.aged(f, days)
         return f
@@ -94,7 +96,7 @@ class Leftovers(unittest.TestCase):
 
     def made(self, rel, days=9, **kw):
         f = self.put(rel, days=days, **kw)
-        self.said("Bash", days, command=f"node shoot.mjs --out {rel}")
+        self.said("Bash", days, command=f"node shoot.mjs --out {shlex.quote(rel)}")
         return f
 
     def run_(self, *argv):
@@ -173,7 +175,8 @@ class Leftovers(unittest.TestCase):
     @mac
     def test_commands_whose_output_it_is(self):
         for command in ("node shoot.mjs --out tmp/a.png", "node shoot.mjs --out=tmp/a.png", "node report.mjs > tmp/a.png", "node report.mjs 2>&1 | tee tmp/a.png",
-                        "ffmpeg -i in.mov -o 'tmp/a.png'", "node shoot.mjs --screenshot tmp/a.png 2>/dev/null"):
+                        "ffmpeg -i in.mov -o 'tmp/a.png'", "chrome --headless --screenshot=tmp/a.png http://localhost:3000 2>/dev/null", "cd tmp && node shoot.mjs -o a.png", "node gen.mjs --out tmp/a.png && open tmp/a.png",
+                        "python3 - > tmp/a.png <<'EOF'\nprint(\"it's\")\nEOF"):
             with self.subTest(command):
                 self.calls.clear()
                 self.put("tmp/a.png")
@@ -349,7 +352,7 @@ class Leftovers(unittest.TestCase):
     def test_a_private_key_alone_in_a_folder(self):
         self.put("tmp/server", text="x" * 3000 + "-----BEGIN OPENSSH PRIVATE KEY-----")
         self.said("Bash", 9, command="ssh-keygen -N '' -f tmp/server")
-        self.assertEqual(self.verdict("tmp"), ("keep", "server holds a private key"))
+        self.assertEqual(self.verdict("tmp"), ("keep", "server holds a private key or an access token"))
 
     def test_a_private_key_by_any_name(self):
         self.made("tmp/server.txt", text="-----BEGIN OPENSSH PRIVATE KEY-----\nabc")
@@ -528,7 +531,7 @@ class Leftovers(unittest.TestCase):
     def test_all_the_safe_ones_means_the_ones_that_were_printed(self):
         with mock.patch.object(leftovers, "ROWS", 2):
             for n in range(4):
-                self.made(f"shots/s{n}/frame-{n}.png")
+                self.made(f"shots/set-{n}/frame-{n}.png")
             self.assertIn("2 smaller ones, not included", self.run_("scan", self.repo)[1])
         self.run_("clean", "leftovers:safe")
         self.assertEqual(len(list((self.repo / "shots").iterdir())), 2)
