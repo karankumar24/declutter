@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for looking. declutter is a short SKILL.md, a reference on proving things unused, and a script for files Claude left behind. SKILL.md stays short on purpose: every line costs tokens on every run, and every rule in it is there because something went wrong without it.
+Thanks for looking. declutter is a short SKILL.md, two references (proving things unused, judging complexity), and a script for files Claude left behind. SKILL.md stays short on purpose: every line costs tokens on every run, and every rule in it is there because something went wrong without it.
 
 ## What fits
 
