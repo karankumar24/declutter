@@ -16,6 +16,7 @@ import tempfile
 import time
 import unittest
 from unittest import mock
+import zipfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "skills/declutter"))
@@ -50,7 +51,7 @@ class Leftovers(unittest.TestCase):
         tool.chmod(0o755)
         env = dict(HOME=str(self.home), CLAUDE_CONFIG_DIR=str(self.claude), CLAUDE_CODE_SESSION_ID=sid(99), GIT_CONFIG_GLOBAL=str(self.tmp / "gitconfig"),
                    GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
-        for p in (mock.patch.dict(os.environ, env), mock.patch.object(guard, "TRASH", str(tool)), mock.patch.object(os, "nice"),
+        for p in (mock.patch.dict(os.environ, env), mock.patch.object(guard, "TRASH", str(tool)), mock.patch.object(guard, "SHARED_JOBS", ()), mock.patch.object(os, "nice"),
                   mock.patch.object(guard.Guard, "_live", lambda g: ({sid(99): "/"}, [], []))):
             p.start()
             self.addCleanup(p.stop)
@@ -79,21 +80,21 @@ class Leftovers(unittest.TestCase):
                 break
             os.utime(parent, (time.time() - days * DAY,) * 2)
 
-    def said(self, name, days, chat=1, cwd=None, seconds=2, failed=False, created=True, **call):
-        """A tool call in one of Claude's chats, running from just before `days` ago until `seconds` later, with its result."""
+    def said(self, name, days, failed=False, created=True, **call):
+        """A tool call in one of Claude's chats, running from just before `days` ago until 2 seconds later, with its result."""
         start, key = time.time() - days * DAY - 1, f"toolu_{len(self.calls)}"
         stamp = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat().replace("+00:00", "Z")  # noqa: E731
-        use = dict(type="assistant", timestamp=stamp(start), cwd=str(cwd or self.repo), message=dict(content=[dict(type="tool_use", id=key, name=name, input=call)]))
+        use = dict(type="assistant", timestamp=stamp(start), cwd=str(self.repo), message=dict(content=[dict(type="tool_use", id=key, name=name, input=call)]))
         result = dict(type="tool_result", tool_use_id=key, content="File created successfully" if created else "The file has been updated")
         if failed:
             result.update(is_error=True)
-        done = dict(type="user", timestamp=stamp(start + seconds), cwd=str(cwd or self.repo), message=dict(content=[result]))
+        done = dict(type="user", timestamp=stamp(start + 2), cwd=str(self.repo), message=dict(content=[result]))
         if name == "Write":
             done["toolUseResult"] = dict(type="create" if created else "update")
-        self.calls += [(chat, json.dumps(x, separators=(",", ":"))) for x in (use, done)]
-        f = self.claude / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(self.repo)) / f"{sid(chat)}.jsonl"
+        self.calls += [json.dumps(x, separators=(",", ":")) for x in (use, done)]
+        f = self.claude / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(self.repo)) / f"{sid(1)}.jsonl"
         f.parent.mkdir(exist_ok=True)
-        f.write_text("\n".join(x for c, x in self.calls if c == chat))
+        f.write_text("\n".join(self.calls))
         os.utime(f, (time.time() - days * DAY,) * 2)
 
     def made(self, rel, days=9, **kw):
@@ -196,7 +197,8 @@ class Leftovers(unittest.TestCase):
 
     def test_the_same_name_somewhere_else_proves_nothing(self):
         for command in ("node shoot.mjs --out /elsewhere/mine.png", "cd ../other && node shoot.mjs --out tmp/mine.png", "npx playwright test --output /tmp",
-                        "node shoot.mjs --out ~/code/other/tmp/mine.png", "cd $DIR && node shoot.mjs --out tmp/mine.png"):
+                        "node shoot.mjs --out ~/code/other/tmp/mine.png", "cd $DIR && node shoot.mjs --out tmp/mine.png", "pushd ../other && node shoot.mjs --out tmp/mine.png",
+                        "if true; then cd ../other; fi; node shoot.mjs --out tmp/mine.png", "cat <<\\EOF-1\nnode shoot.mjs --out tmp/mine.png\nEOF-1"):
             with self.subTest(command):
                 self.calls.clear()
                 self.put("tmp/mine.png")
@@ -231,6 +233,15 @@ class Leftovers(unittest.TestCase):
             "its folder": message("I send everything in shots/ to the client"),
             "in parts": message([dict(type="text", text="keep hero-b.png")]),
             "typed while it worked": dict(type="attachment", cwd=here, attachment=dict(type="queued_command", prompt="keep hero-b.png", origin=dict(kind="human"))),
+            "at the end of a sentence": message("I love hero-b.png."),
+            "in a question": message("where did hero-b.png go?"),
+            "as a mention": message("use @hero-b.png"),
+            "in bold or curly quotes": message("keep **hero-b.png** and \u201chero-b.png\u201d"),
+            "by its full path, from somewhere else": {**message(f"keep {here}/shots/hero-b.png, please"), "cwd": "/elsewhere"},
+            "by the short path, from somewhere else": {**message("in ~/code/app keep hero-b.png"), "cwd": "/elsewhere"},
+            "next to a big picture": message([dict(type="text", text="keep hero-b.png"), dict(type="image", source=dict(data="A" * 5_500_000))]),
+            "a refusal": message([dict(type="tool_result", tool_use_id="q", is_error=True, content="The user doesn't want to proceed with this tool use. To tell you how to proceed, the user said:\nno, keep hero-b.png")]),
+            "a picture sent while it worked": dict(type="attachment", cwd=here, attachment=dict(type="queued_command", prompt=[dict(type="text", text="keep hero-b.png"), dict(type="image", source=dict(data="A" * 5_500_000))], origin=dict(kind="human"))),
             "an answer": dict(type="user", cwd=here, message=dict(content=[dict(type="tool_result", tool_use_id="q", content="x")]), toolUseResult=dict(answers={"Which?": "hero-b.png"})),
         }
         not_yours = {
@@ -240,6 +251,7 @@ class Leftovers(unittest.TestCase):
             "another session": message("hero-b.png", origin=dict(kind="peer")),
             "a background task": dict(type="attachment", cwd=here, attachment=dict(type="queued_command", prompt="hero-b.png", origin=dict(kind="task-notification"))),
             "a reminder": message("<system-reminder>hero-b.png</system-reminder>go on"),
+            "a failed command": message([dict(type="tool_result", tool_use_id="q", is_error=True, content="hero-b.png not found")]),
             "another project": {**message("hero-b.png"), "cwd": "/elsewhere"},
             "another word": message("the hero-b2 and shotsy/ ones, and /private/tmp/shots/x"),
         }
@@ -259,7 +271,8 @@ class Leftovers(unittest.TestCase):
     def test_exports_of_live_data_are_yours(self):
         for command in ("crontab -l > tmp/old.txt", "pg_dump app > tmp/old.txt", "sqlite3 app.db .dump > tmp/old.txt", "mongoexport --out=tmp/old.txt", "psql app -c 'select 1' -o tmp/old.txt",
                         "defaults read com.apple.dock > tmp/old.txt", "ssh srv 'sudo nginx -T' > tmp/old.txt", "gpg --output tmp/old.txt --decrypt x.gpg", "pass show x | tee tmp/old.txt",
-                        "cat ~/Desktop/a.txt | tee tmp/old.txt", "grep -c '>' tmp/old.txt", "echo 'a ; b > tmp/old.txt'"):
+                        "cat < ~/Desktop/a.txt > tmp/old.txt", "http https://x.y/z > tmp/old.txt", "docker logs app > tmp/old.txt", "heroku pg:backups:download --output tmp/old.txt",
+                        "supabase db dump --output tmp/old.txt", "cat ~/Desktop/a.txt | tee tmp/old.txt", "grep -c '>' tmp/old.txt", "echo 'a ; b > tmp/old.txt'"):
             with self.subTest(command):
                 self.calls.clear()
                 self.put("tmp/old.txt")
@@ -276,6 +289,81 @@ class Leftovers(unittest.TestCase):
                 self.put("tmp/a.png")
                 self.said("Bash", 9, command=command)
                 self.assertEqual(self.verdict("tmp")[0], "safe", self.verdict("tmp")[1])
+
+    @mac
+    def test_your_content_through_groups_loops_and_fallbacks(self):
+        for command in ("for f in ~/notes/*.md; do cat \"$f\"; done > tmp/a.txt", "{ curl https://x.y; } > tmp/a.txt", "(cat ~/Desktop/me.txt) > tmp/a.txt", "(pg_dump app) | tee tmp/a.txt",
+                        "curl https://x.y | while read l; do echo $l; done > tmp/a.txt", "echo \"$(pbpaste)\" > tmp/a.txt", "echo $(pbpaste) > tmp/a.txt", "timeout 9 curl https://x.y > tmp/a.txt",
+                        "node shoot.mjs --out tmp/a.txt || cp ~/Desktop/b.txt tmp/a.txt", "node shoot.mjs --out tmp/a.txt || cp ~/Desktop/a.txt tmp/", "node shoot.mjs --out tmp/a.txt || curl -so tmp/a.txt https://x.y",
+                        "pandoc ~/me.docx -o tmp/a.txt; if true; then rm ~/me.docx; fi", "pandoc ~/d/me.docx -o tmp/a.txt; rm -r ~/d", "pandoc ~/d/me.docx -o tmp/a.txt; find ~/d -delete",
+                        "aria2c -o tmp/a.txt https://x.y", "vercel logs x > tmp/a.txt", "find . -name x -exec cp {} y + > tmp/a.txt",
+                        "echo \"$(cat ~/Desktop/me.txt)\" > tmp/a.txt", "echo \"$(<~/Desktop/me.txt)\" > tmp/a.txt", "bash -c 'cat ~/x' > tmp/a.txt", "/bin/cat ~/x > tmp/a.txt", "sudo cat ~/x > tmp/a.txt",
+                        "find ~/notes -type f -exec cat {} + > tmp/a.txt", "find ~/notes -type f | xargs cat > tmp/a.txt", "pnpm exec supabase db dump --output tmp/a.txt", "npm exec supabase db dump --output tmp/a.txt",
+                        "uv run yt-dlp -o tmp/a.txt https://x.y", "sudo -u me curl https://x.y > tmp/a.txt", "DATA=$(curl -s https://x.y)\necho \"$DATA\" > tmp/a.txt", "DATA=\"$(pbpaste)\"; echo \"$DATA\" > tmp/a.txt",
+                        "get() { curl https://x.y; }; get url > tmp/a.txt", "jq -s . <(curl https://x.y) > tmp/a.txt", "node shoot.mjs --out tmp/a.txt || cp ~/Desktop/b.txt tmp/a.txt 2>/dev/null",
+                        "node shoot.mjs --out tmp/a.txt; sudo cp ~/Desktop/b.txt tmp/a.txt", "pandoc ~/me.docx -o tmp/a.txt; cd - && rm ~/me.docx", "{ cd ../other; node shoot.mjs --out tmp/a.txt; }"):
+            with self.subTest(command):
+                self.calls.clear()
+                self.put("tmp/a.txt")
+                self.said("Bash", 9, command=command)
+                self.assertEqual(self.verdict("tmp")[0], "ask")
+
+    @mac
+    def test_everyday_setup_does_not_hide_the_proof(self):
+        for command in ("source .venv/bin/activate && python3 gen.py --out tmp/a.png", ". .venv/bin/activate; python3 gen.py --out tmp/a.png", "source ~/.nvm/nvm.sh && node x.mjs --out tmp/a.png",
+                        "set -a; source .env; set +a; node x.mjs --out tmp/a.png", "eval \"$(fnm env)\" && node x.mjs --out tmp/a.png", "npm run eval -- --out tmp/a.png", "npm install && node x.mjs --out tmp/a.png",
+                        "node gen.mjs http://localhost:3000/history --out tmp/a.png", "node gen.mjs --page history --out tmp/a.png", "node x.mjs --out tmp/a.png && cp tmp/a.png ~/Desktop/",
+                        "if true; then node x.mjs --out tmp/a.png; fi", "NODE_ENV=test node x.mjs --out tmp/a.png", "curl -s localhost:3000; node x.mjs --out tmp/a.png",
+                        "HASH=$(git rev-parse --short HEAD); node x.mjs --out tmp/a.png", "(cd web && git pull); node x.mjs --out tmp/a.png", "docker compose up -d; (sleep 2); node x.mjs --out tmp/a.png",
+                        "npx tsx gen.mjs http://localhost:3000/history --out tmp/a.png", "timeout 60 node x.mjs http://localhost:3000/security --out tmp/a.png", "npm run history -- --out tmp/a.png",
+                        "git commit -qm \"$(cat <<'EOF'\nx\nEOF\n)\" && node x.mjs --out tmp/a.png", "cat package.json; node x.mjs --out tmp/a.png", "node x.mjs --out tmp/a.png 2>/dev/null"):
+            with self.subTest(command):
+                self.calls.clear()
+                self.put("tmp/a.png")
+                self.said("Bash", 9, command=command)
+                self.assertEqual(self.verdict("tmp")[0], "safe", self.verdict("tmp")[1])
+
+    @mac
+    def test_names_with_odd_characters_are_heard(self):
+        project = self.claude / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(self.repo))
+        for name, said in (("hero@2x.png", "keep hero@2x.png, I will send it"), ("hero@2x.png", "hero@2x is the one"), ("[slug]-page.png", "keep [slug]-page.png"), ("report\u2014final.pdf", "keep report\u2014final.pdf"),
+                           ("what\u2019s-new.pdf", "keep what's-new.pdf"), ("take#3.png", "keep take#3.png."), ("_draft-a.png", "keep _draft-a.png."), ("my shot.png", "keep my\u00a0shot.png")):
+            with self.subTest(said):
+                self.calls.clear()
+                f = self.made(f"shots/{name}")
+                self.assertEqual(self.verdict("shots")[0], "safe", self.verdict("shots")[1])
+                (project / f"{sid(7)}.jsonl").write_text(json.dumps(dict(type="user", cwd=str(self.repo), message=dict(content=said)), separators=(",", ":"), ensure_ascii=False))
+                self.assertEqual(self.verdict("shots")[0], "ask")
+                (project / f"{sid(7)}.jsonl").unlink()
+                f.unlink()
+
+    @mac
+    def test_folders_you_name_and_folders_you_only_pass(self):
+        (self.repo / ".git/info/exclude").write_text("client-renders/\n")
+        self.made("client-renders/a-one.png")
+        chat = next((self.claude / "projects").glob("*/*.jsonl"))
+        calls, home = chat.read_text(), str(self.repo)
+        for said, verdict in (("keep the client-renders please", "ask"), ("send them client-renders/*.png", "ask"), (f"see {home}/client-renders", "ask"), ("the client-renders folder", "ask"), ("@client-renders/ send all of these", "ask"), ("send @client-renders", "ask"),
+                              ("**client-renders/**", "ask"), ("<command-name>/declutter</command-name><command-args>claude but keep client-renders/</command-args>", "ask"),
+                              (f"{home}/src/app.js:12 fails, see /tmp/client-renders/out.log", "safe"), ("look at client-renders/other.png", "safe"),
+                              (f"<command-name>/declutter</command-name><command-args>claude {home}/client-renders/</command-args>", "safe")):
+            with self.subTest(said):
+                chat.write_text(calls + "\n" + json.dumps(dict(type="user", cwd=home, message=dict(content=said)), separators=(",", ":")))
+                self.assertEqual(self.verdict("client-renders")[0], verdict)
+
+    @mac
+    def test_one_name_for_two_files(self):
+        (self.repo / ".git/info/exclude").write_text("cards/\n")
+        self.made("cards/report-2.txt")
+        for said in ("keep the cards and covers folders", "the folder called cards is mine"):
+            project = next((self.claude / "projects").glob("*/*.jsonl")).parent
+            (project / f"{sid(7)}.jsonl").write_text(json.dumps(dict(type="user", cwd=str(self.repo), message=dict(content=said)), separators=(",", ":")))
+            self.assertEqual(self.verdict("cards")[0], "ask", said)
+        self.made("shots/report-2.html")
+        self.made("tmp/report-2.pdf")
+        project = next((self.claude / "projects").glob("*/*.jsonl")).parent
+        (project / f"{sid(7)}.jsonl").write_text(json.dumps(dict(type="user", cwd=str(self.repo), message=dict(content="keep report-2")), separators=(",", ":")))
+        self.assertEqual((self.verdict("shots")[0], self.verdict("tmp")[0]), ("ask", "ask"))
 
     @mac
     def test_text_you_changed_before_accepting_it_is_yours(self):
@@ -340,6 +428,12 @@ class Leftovers(unittest.TestCase):
             self.made(f"shots/{name}")
             self.assertIn("your own photo or screenshot", self.verdict("shots")[1], name)
             (self.repo / "shots" / name).unlink()
+
+    @mac
+    def test_where_a_file_came_from_could_not_be_checked(self):
+        self.made("tmp/paper-scan.pdf")
+        with mock.patch.object(leftovers, "run", lambda *a, **k: ("", False)):
+            self.assertIn("could not check whether a browser or another app saved paper-scan.pdf", self.verdict("tmp")[1])
 
     @mac
     def test_a_file_a_browser_saved_is_yours(self):
@@ -459,6 +553,46 @@ class Leftovers(unittest.TestCase):
         self.assertEqual(self.verdict("tmp")[0], "keep" if sys.platform == "darwin" else "ask")
 
     @mac
+    def test_other_places_that_start_programs(self):
+        self.made("tmp/server-x.mjs")
+        path = f"{self.repo}/tmp/server-x.mjs"
+        servers = json.dumps(dict(projects={"/p": dict(mcpServers=dict(a=dict(command="node", args=[path])))}))
+        for where, text in ((".claude.json", servers), (".config/fish/config.fish", f"alias r 'node {path}'"), (".bash_aliases", "alias r='node ${HOME}/code/app/tmp/server-x.mjs'"),
+                            ("Library/Application Support/Claude/claude_desktop_config.json", servers), (".codex/config.toml", f'args = ["{path}"]')):
+            with self.subTest(where):
+                f = self.home / where
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(text)
+                self.assertIn("named in your shell or Claude settings", self.verdict("tmp")[1])
+                f.unlink()
+        for where, text in ((".zshrc", "alias s='cd ~/code/app && node tmp/server-x.mjs'"), (".claude.json", json.dumps(dict(projects={str(self.repo): dict(mcpServers=dict(a=dict(args=["tmp/server-x.mjs"])))}))),
+                            (".claude/commands/go.md", f"Run {path}"), (".claude/hooks/x.sh", "node ~/code/app/tmp/server-x.mjs"), (".claude/hooks/y.sh", "cd ~/code/app\nnode tmp/server-x.mjs")):
+            with self.subTest(where):
+                f = self.home / where
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(text)
+                self.assertIn("named in your shell or Claude settings", self.verdict("tmp")[1])
+                f.unlink()
+        (self.claude / "commands/go.md").write_text("like server-x.mjs of some project")
+        (self.claude / "commands/node_modules").mkdir()
+        (self.claude / "commands/node_modules/a.md").write_text(path)
+        (self.home / ".claude.json").write_text(json.dumps(dict(history=[path])))  # what was said once is no setting
+        self.assertEqual(self.verdict("tmp")[0], "safe")
+        (self.home / ".zshrc").write_text("x")
+        (self.home / ".zshrc").chmod(0)
+        self.assertIn(".zshrc could not be searched", self.verdict("tmp")[1])
+
+    @mac
+    def test_settings_in_another_config_folder(self):
+        self.made("tmp/server-x.mjs")
+        other = self.tmp / "config"
+        self.claude.rename(other)
+        self.claude = other
+        (other / "settings.json").write_text(f'{{"hooks": "{self.repo}/tmp/server-x.mjs"}}')
+        with mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(other)):
+            self.assertIn("named in your shell or Claude settings", self.verdict("tmp")[1])
+
+    @mac
     def test_tiny_names_are_never_called_unused(self):
         (self.repo / ".git/info/exclude").write_text("gen/\nqa/\n")
         self.made("gen/x1.js")
@@ -470,7 +604,13 @@ class Leftovers(unittest.TestCase):
     @mac
     def test_documents_that_cannot_be_read_only_raise_a_question(self):
         self.made("shots/hero-big.png")
-        for name, data, verdict in (("bad.docx", b"broken", "ask"), ("~$plan.docx", b"lock", "safe"), ("empty.xlsx", b"", "safe"),
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("word/document.xml", b"a" * 3_000_000)
+        small = mock.patch.object(leftovers.Mentions, "UNPACKED", 2_000_000)
+        small.start()
+        self.addCleanup(small.stop)
+        for name, data, verdict in (("bad.docx", b"broken", "ask"), ("bomb.docx", packed.getvalue(), "ask"), ("bomb.prproj", gzip.compress(b"a" * 3_000_000), "ask"), ("~$plan.docx", b"lock", "safe"), ("empty.xlsx", b"", "safe"),
                                     ("lfs.prproj", b"version https://git-lfs.github.com/spec/v1", "safe"), ("beat.flp", b"x", "ask"), ("m.glb", b"\0\0hero-big.png\0", "ask")):
             with self.subTest(name):
                 f = self.put(name)
@@ -531,6 +671,12 @@ class Leftovers(unittest.TestCase):
         self.put("HANDOFF.md", "next: the home page")
         self.assertEqual(self.verdict("shots")[0], "ask")
         handoff.unlink()
+        (self.repo / ".git/info/exclude").write_text("screenshots/\nrun-report/\n")
+        for folder, verdict in (("screenshots", "ask"), ("run-report", "keep")):  # an everyday word, and a name
+            self.made(f"{folder}/a-one.png")
+            self.put("HANDOFF.md", f"next: take {folder} of the page")
+            self.assertEqual(self.verdict(folder)[0], verdict)
+            handoff.unlink()
 
     def test_a_file_that_cannot_be_searched_is_not_an_all_clear(self):
         self.made("shots/a.png")
@@ -583,9 +729,15 @@ class Leftovers(unittest.TestCase):
                      "wg0.conf", "2fa.txt", "logins.csv", "env.txt", "login.har", "session.jwt", "inbox.mbox", "raw.dng"):
             self.made(f"tmp/{name}")
         self.assertEqual(self.scan(), {})
-        for text in ("x" * 9000 + "-----BEGIN RSA PRIVATE KEY-----", "key = AKIA" + "ABCD1234EFGH5678", "ghp_" + "a" * 36):
+        for text in ("x" * 9000 + "-----BEGIN RSA PRIVATE KEY-----", "key = AKIA" + "ABCD1234EFGH5678", "ASIA" + "ABCD1234EFGH5678", "ghp_" + "a" * 36, "github_pat_" + "A1" * 20,
+                     "sk-or-v1-" + "a" * 64, "sk-proj-" + "A1b" * 20, "rk_live_" + "a" * 24, "AIza" + "B" * 35, "glpat-" + "a" * 20, "hf_" + "a" * 34, "npm_" + "a" * 36,
+                     "xapp-1-" + "A" * 30, "postgres://app:" + "hunter22" + "@db.example.com/app", "x" * 5_100_000 + " AKIA" + "ABCD1234EFGH5678",
+                     "redis://:" + "hunter22" + "@cache.example.net", "postgresql+asyncpg://app:" + "hunter22" + "@db.internal/app",
+                     "postgres://app:%40" + "hunter22" + "@db.internal/app", "postgres://app:" + "hunter22" + "@host.internal/app"):
             self.made("shots/notes.txt2", text=text)
-            self.assertEqual(self.verdict("shots")[0], "keep")
+            self.assertEqual(self.verdict("shots")[0], "keep", text[-60:])
+        self.made("shots/notes.txt2", text="postgres://postgres:postgres@localhost/app, postgres://user:password@db/app, postgres://app:$DB_PASSWORD@db/app, postgres://app:${PW}@db/app, https://x.com:443/@me, risk-or-reward, task-proj-1 " * 60)  # nobody's secret
+        self.assertNotEqual(self.verdict("shots")[0], "keep")
         self.made("shots/notes.txt2", text="no private key is committed" * 200)
         self.assertNotEqual(self.verdict("shots")[0], "keep")
 
@@ -699,6 +851,27 @@ class Leftovers(unittest.TestCase):
         with mock.patch.object(guard.Guard, "_live", lambda g: ({sid(5): "/elsewhere", sid(99): "/"}, [], [])):
             self.assertIn("a running session talks about it", self.verdict("shots")[1])
 
+    def test_every_way_a_session_elsewhere_writes_it(self):
+        chat = self.claude / f"projects/other/{sid(5)}.jsonl"
+        chat.parent.mkdir()
+        for name, text in (("a-one.png", f"in {self.repo}\na-one.png is next"), ("a-one.png", "open ~/code/app/shots/a-one.png"), ("a-one.png", "open $HOME/code/app/shots/a-one.png"),
+                           ("my one.png", f"open '{self.repo}/shots/my one.png'"), ("a@2x.png", f"open {self.repo}/shots/a@2x.png"), ("a-one.png", f"rsync {self.repo}/shots/ x"), ("a-one.png", f"{self.repo}/shots/a-one.png " + "x" * 250_000)):
+            with self.subTest(text[:60]):
+                self.made(f"shots/{name}")
+                chat.write_text(json.dumps(dict(type="user", message=dict(content=text)), separators=(",", ":")))
+                with mock.patch.object(guard.Guard, "_live", lambda g: ({sid(5): "/elsewhere", sid(99): "/"}, [], [])):
+                    self.assertIn("a running session talks about it", self.verdict("shots")[1])
+                shutil.rmtree(self.repo / "shots")
+
+    def test_a_session_elsewhere_that_names_the_folder_above(self):
+        self.made("shots/cards/ace-one.txt")
+        chat = self.claude / f"projects/other/{sid(5)}.jsonl"
+        chat.parent.mkdir()
+        for text, kept in ((f"cp -r {self.repo}/shots/* x", True), ("rsync ../app/shots/ x", True), (f"ls {self.repo}/shots/other", False), (f"cd {self.repo}", False)):
+            chat.write_text(json.dumps(dict(type="user", message=dict(content=text)), separators=(",", ":")))
+            with self.subTest(text), mock.patch.object(guard.Guard, "_live", lambda g: ({sid(5): str(self.home / "code/web"), sid(99): "/"}, [], [])):
+                self.assertEqual("a running session talks about it" in self.verdict("shots/cards")[1], kept)
+
     def test_a_program_started_with_a_relative_path(self):
         self.made("tmp/w.py")
         p = subprocess.Popen(["/bin/sleep", "30"], cwd=self.repo)
@@ -766,6 +939,32 @@ class Leftovers(unittest.TestCase):
         os.utime(self.repo / "src/app.js")
         self.run_("clean", self.key("shots"))
         self.assertEqual((trap.exists(), a.exists()), (False, False))
+
+    @mac
+    def test_picking_it_by_name_is_not_a_wish_to_keep_it(self):
+        a, project = self.made("shots/hero-b.png"), next((self.claude / "projects").glob("*/*.jsonl")).parent
+        key, stamp = self.key("shots"), dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+        answer = json.dumps(dict(type="user", timestamp=stamp, cwd=str(self.repo), message=dict(content="yes, hero-b.png can go")), separators=(",", ":"))
+        (project / f"{sid(98)}.jsonl").write_text(answer)
+        self.assertIn("NOT DONE", self.run_("clean", key)[1])  # another session: there it can mean anything
+        (project / f"{sid(98)}.jsonl").rename(project / f"{sid(99)}.jsonl")
+        self.assertIn("NOT DONE", self.run_("clean", "leftovers:safe")[1])  # "all the safe ones, but not hero-b.png"
+        self.assertTrue(a.exists())
+        self.assertIn("1 of 1 done", self.run_("clean", key)[1])
+
+    @mac
+    def test_keeping_one_file_of_a_picked_folder(self):
+        a, b, project = self.made("shots/hero-a.png"), self.made("shots/hero-b.png"), next((self.claude / "projects").glob("*/*.jsonl")).parent
+        key, stamp = self.key("shots"), dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+        say = lambda text: (project / f"{sid(99)}.jsonl").write_text(json.dumps(dict(type="user", timestamp=stamp, cwd=str(self.repo), message=dict(content=text)), separators=(",", ":")))  # noqa: E731
+        say("remove shots/ but keep hero-b.png")
+        self.assertIn("NOT DONE", self.run_("clean", key)[1])
+        self.assertTrue(a.exists() and b.exists())
+        say("yes, delete hero-a.png and hero-b.png")
+        with mock.patch.object(leftovers, "trash", lambda paths: []):
+            self.assertIn("1 of 1 done", self.run_("clean", key)[1])
+        say("remove shots/")
+        self.assertIn("1 of 1 done", self.run_("clean", key)[1])
 
     def test_something_shown_as_kept_cannot_be_cleaned_later(self):
         a, note = self.made("shots/a.png"), self.put("HANDOFF.md", "a.png")
@@ -846,6 +1045,35 @@ class Leftovers(unittest.TestCase):
             self.assertIn("nothing shows it could be installed again", self.verdict("node_modules")[1])
             self.put("package.json", "{}")
             self.assertIn("a fresh install downloads it again", self.verdict("node_modules")[1])
+
+    def test_a_name_cannot_pass_for_another_row(self):
+        self.made("shots\n  l0000000  9 GB  app/a\x1b[2J.txt")
+        out = self.run_("scan", "--all", self.repo)[1]
+        self.assertNotIn("\n  l0000000", out)
+        self.assertNotIn("\x1b", out)
+
+    def test_long_text_does_not_hang_the_scan(self):
+        calls = leftovers.Calls({"hero-b.png", "my shot.png"}, {"shots"}, {"/x/app"})
+        started = time.monotonic()
+        for text in ("x" * 300_000, "/a" * 300_000, "~/" * 300_000, "(" * 300_000):
+            calls._heard(text, "/")
+        for command in ("<<a\n" * 20_000, "cat <<a b\n" * 20_000, "sed " * 25_000, "sed -" + "a" * 99_000, "a | " * 20_000, "x" * 9_000_000, "bash -c '" + "(" * 90_000 + " '", "x '" + "sed " * 24_000 + "'"):
+            leftovers.outputs(command + " > tmp/a", "/x")
+        leftovers.said_by_owner(dict(type="user", message=dict(content="<system-reminder>" * 50_000)))
+        for text in (b"x" * 5_000_000, b"-----BEGIN " * 400_000, b"://" * 1_500_000, b"sk-" * 1_500_000, b"SG." + b"a" * 5_000_000, b"://a" * 1_000_000):
+            leftovers.secret_in(text)
+        self.assertLess(time.monotonic() - started, 60)
+
+    @mac
+    def test_many_files_and_many_pasted_paths_stay_quick(self):
+        for n in range(150):
+            self.put(f"tmp/out-{n}.txt")
+        self.said("Bash", 9, command="; ".join(f"node x.mjs --out tmp/out-{n}.txt" for n in range(150)))
+        project = next((self.claude / "projects").glob("*/*.jsonl")).parent
+        (project / f"{sid(7)}.jsonl").write_text("\n".join(json.dumps(dict(type="user", cwd=f"/other/{n}", message=dict(content=f"see /other/{n}/tmp/ and tmp/ there")), separators=(",", ":")) for n in range(4000)))
+        started = time.monotonic()
+        self.assertEqual(self.verdict("tmp")[0], "safe", self.verdict("tmp")[1])
+        self.assertLess(time.monotonic() - started, 20)
 
     def test_a_large_project_stays_quick(self):
         for n in range(1500):
