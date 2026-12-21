@@ -69,7 +69,7 @@ cp -R "$DIR/skills/declutter/." ~/.claude/skills/declutter/
 rm -rf "$DIR"
 ```
 
-Then type `/declutter` in Claude Code. It only runs when you type it. Run the same lines again to update. `/declutter claude` needs Python 3.9 and macOS 15, or Linux with `gio` or `trash-cli`.
+Then type `/declutter` in Claude Code, or just ask: "declutter src/billing" or "clean up the files Claude left in this project". Either way nothing changes until you say yes. Run the same lines again to update. `/declutter claude` needs Python 3.9 and macOS 15, or Linux with `gio` or `trash-cli`.
 
 <details>
 <summary>Or install it as a plugin</summary>

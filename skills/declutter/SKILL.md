@@ -1,7 +1,6 @@
 ---
 name: declutter
-description: Clears out what a scope no longer needs (dead code, unused files and packages, stale docs and comments) and simplifies what is more complicated than its job, or clears files Claude left behind in projects. Proves each change is safe and touches nothing until you say so.
-disable-model-invocation: true
+description: "Clears out what a project or part of it no longer needs (dead code, unused exports, files and packages, stale docs and comments) and simplifies code that is more complicated than its job, or clears files Claude left behind inside projects (screenshots, reports, old builds). Proves each change is safe and touches nothing until you say yes. Use for /declutter, declutter, remove dead code, unused dependencies, simplify or de-bloat this code, clean up this repo, folder or branch, or files Claude left in my project. Pass the scope the person named as the argument: a path, repo, branch, uncommitted, a feature in words, or claude for the files Claude left behind. Not for what runs or piles up outside projects, like dev servers, worktrees, temp files and old chats, which is the sweep skill."
 argument-hint: "a path, the repo, a feature, uncommitted, branch, or claude (files Claude left behind); empty means this session"
 ---
 
