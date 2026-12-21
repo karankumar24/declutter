@@ -773,6 +773,20 @@ class Leftovers(unittest.TestCase):
         self.said("Write", 9, file_path=str(self.repo / "src/app.js"), content="…")
         self.assertEqual(self.scan(), {})
 
+    def test_a_file_named_like_a_build_folder_does_not_stop_the_scan(self):
+        for name in ("output", "vendor", "node_modules"):
+            self.put(name, days=9)
+        self.made("shots/a.png")
+        got = self.scan()
+        self.assertEqual(got["shots"]["verdict"], "safe")  # the rest of the project is still checked
+        self.assertEqual({got[n]["verdict"] for n in ("output", "vendor", "node_modules")}, {"ask"})  # judged like any other file
+
+    def test_a_word_stands_alone_exactly_as_the_pattern_says(self):
+        for word, text in (("home", "a home."), ("home", "homes"), ("home", "my-home"), ("home", "home_2 home"), ("home", "ohome home"), ("é1", "é1é1 (é1)"),
+                           ("a.b", "xa.b a.bc"), ("aa", "aaa"), ("-x", "a-x -x"), ("x", "x"), ("x", "")):
+            wanted = re.search(rf"(?<![\w-]){re.escape(word)}(?![\w-])", text) is not None
+            self.assertEqual(leftovers.stands_alone(word, text), wanted, (word, text))
+
     def test_a_repo_inside_is_kept(self):
         self.made("shots/clone/a.txt")
         sh("git", "init", "-q", self.repo / "shots/clone")

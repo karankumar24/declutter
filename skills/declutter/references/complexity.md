@@ -20,7 +20,14 @@ You can't tell them apart by looking at the code alone. **Find out why it is the
 
 ## What to look for
 
-Read the scope as a newcomer who has to change it tomorrow. Where do you have to open another file only to learn that nothing happens there? What do you have to keep in your head that the code could have told you?
+Read the scope as a newcomer who has to change it tomorrow. Then go through it once more and answer these from the code, not from memory. Each yes is a candidate for the table and the test below:
+
+1. **Every argument, option and setting:** what does each caller, config file and environment pass? Always the same: the choice is needless. A true/false that each caller writes out, and that picks between two jobs with little in common: that's two functions.
+2. **Every class, wrapper and extra file:** what would a caller lose by using what's behind it?
+3. **Every stored value:** what else has to be updated when it changes? Could it be worked out instead?
+4. **Every condition and number that matters:** search for it. Where else is the same rule written?
+5. **Every thread, queue, event, cache and retry:** what happens without it, and which commit says so?
+6. **The functions that took you longest to follow:** can the cases that stop early leave first?
 
 | Sign | Show that |
 |---|---|
@@ -32,7 +39,7 @@ Read the scope as a newcomer who has to change it tomorrow. Where do you have to
 | **Handling for what can't happen:** a check the types or the caller already guarantee, a catch that only throws again | every way in, and that none needs it |
 | **Machinery for a plain call:** an event, queue, class or state holder with one sender and one receiver, async around work that isn't | who sends, who listens, and that order and timing don't depend on it |
 | **One rule written in several places** | they change together: past commits edited them together, or a bug was fixed in one and not the others |
-| **A path that's hard to follow:** deep nesting, flags that switch what a function does, names that don't say what it does | the simpler shape handles each case the same |
+| **A path that's hard to follow:** deep nesting, a flag that picks between two jobs | the simpler shape handles each case the same |
 
 ## Looks needless, isn't
 
@@ -62,7 +69,8 @@ When one fails, it stays. Ask only when you can't settle one yourself, and say w
 "Nobody calls it" proves dead code dead. It proves nothing here: this code runs. So:
 
 - List every caller, and what each passes and relies on, errors and order included.
-- Find the tests that run it. If none do, write a small check in your scratchpad that calls the old code with ordinary and awkward inputs and saves the results. Run it again after the change. Never add it to the project unless I ask.
+- Find the tests that run it, then go further than they do: in your scratchpad, call a copy of the old code and the new code with the same ordinary and awkward inputs (empty, zero, limits, ties, odd text, errors), and compare results, errors and side effects. Break the new code on purpose once, to see the check notice. Never add it to the project unless I ask.
+- Say which inputs or situations you could not try, such as two callers at once.
 - A difference that only broken data could bring out doesn't rule the change out, but say so in the item, and whether this app can ever produce such data.
 - Make one simplification at a time, with the checks after each. A change that mixes two can't be undone by half.
 
@@ -70,6 +78,6 @@ When one fails, it stays. Ask only when you can't settle one yourself, and say w
 
 Remove dead code first: half of what looks complicated is only there for something dead.
 
-Put the few that matter most on top: much to know, in code that's read or changed often (`git log --format= --name-only -- <scope> | sort | uniq -c | sort -rn`). Old, quiet code that works earns little and risks the same. Leave out taste: naming style, one loop or another, a line saved.
+Put the few that matter most on top: much to know, in code that's read or changed often (`git log --format= --name-only -- <scope> | sort | uniq -c | sort -rn`). Old, quiet code that works earns little and risks the same. Leave out taste: naming style, one loop or another, a line saved. What the table names isn't taste: propose it, or say which part of the test it fails.
 
 A change of design (merging modules, moving a boundary, another library) isn't decluttering. Name it in one line with what it would save, and leave it to me.

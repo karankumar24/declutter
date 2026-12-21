@@ -155,6 +155,11 @@ def untracked(repo, spots):
     return units, guarded_count
 
 
+def rebuilt(repo, rel):
+    """Whether it is a folder that an install or a build makes again. A file can have the same name, and is judged like any other."""
+    return os.path.basename(rel) in PACKAGES | CACHES | BUILDS and os.path.isdir(os.path.join(repo, rel))
+
+
 def files_in(full):
     return [full] if not os.path.isdir(full) else [os.path.join(d, n) for d, _, names in os.walk(full) for n in names if n != ".DS_Store"]
 
@@ -631,6 +636,17 @@ def helpers(g):
     return out
 
 
+def stands_alone(word, text):
+    """Whether word is in text with no letter, digit, "_" or "-" on either side. A pattern per word says the same, many times slower."""
+    joined = lambda c: c == "-" or c == "_" or c.isalnum()  # noqa: E731
+    at = text.find(word)
+    while at >= 0:
+        if not (at and joined(text[at - 1])) and not joined(text[at + len(word):at + len(word) + 1]):
+            return True
+        at = text.find(word, at + 1)
+    return False
+
+
 class Mentions:
     """What names a file: everything git tracks or would track, small ignored text files, the repos around and inside this one, and the
     few places outside that run things. All of it is read once for all the leftovers of a project."""
@@ -766,7 +782,7 @@ class Mentions:
             found |= {w for w, how in present if how == "odd"}
             alone = found.__contains__
         else:  # splitting a huge file into words takes longer than looking for each
-            alone = lambda word: word in text and re.search(rf"(?<![\w-]){re.escape(word)}(?![\w-])", text)  # noqa: E731
+            alone = lambda word: stands_alone(word, text)  # noqa: E731
         for word, how in present:
             if how == "whole":
                 self._hit(self.full[word], path, kind, True)
@@ -883,7 +899,7 @@ def look(folders, picked=None):
                 passed_over += count
             except (OSError, RuntimeError) as e:
                 g.unchecked.append(f"{short(repo)} ({e})")
-    worth = [(repo, rel) for repo, units in wanted.items() for rel in units if os.path.basename(rel) not in PACKAGES | CACHES | BUILDS]
+    worth = [(repo, rel) for repo, units in wanted.items() for rel in units if not rebuilt(repo, rel)]
     calls = Calls([n for repo, rel in worth for n in (os.path.basename(rel), *map(os.path.basename, files_in(os.path.join(repo, rel))))],
                   {part for _, rel in worth for part in Path(rel).parts}, wanted, picked)
     own = helpers(g) if worth else []
@@ -927,16 +943,15 @@ def talked_about(g, repo, names):
 
 def find(g, repo, units, calls, own=()):
     maker, loose, out, sure = Maker(calls, repo), {}, [], []
-    mentions = Mentions(repo, [rel for rel in units if os.path.basename(rel) not in PACKAGES | CACHES | BUILDS], own)
-    rebuilds = lambda rel: os.path.basename(rel) in PACKAGES | CACHES | BUILDS and os.path.isdir(os.path.join(repo, rel))  # noqa: E731
-    called = {rel: {same_name(n) for n in (os.path.basename(rel), *(() if rebuilds(rel) else map(os.path.basename, files_in(os.path.join(repo, rel)))))} for rel in units}
+    mentions = Mentions(repo, [rel for rel in units if not rebuilt(repo, rel)], own)
+    called = {rel: {same_name(n) for n in (os.path.basename(rel), *(() if rebuilt(repo, rel) else map(os.path.basename, files_in(os.path.join(repo, rel)))))} for rel in units}
     live = talked_about(g, repo, set().union(*called.values()))
     for rel, ignored in units.items():
         full, name = os.path.join(repo, rel), os.path.basename(rel)
         folder = os.path.isdir(full)
         total, newest, blocked = tree(full)
-        rebuilt = rebuilds(rel)
-        if not total or (rebuilt and (total < BIG_REBUILD or (name in PACKAGES and quiet_for(g, repo) < DORMANT * DAY))):
+        output = rebuilt(repo, rel)
+        if not total or (output and (total < BIG_REBUILD or (name in PACKAGES and quiet_for(g, repo) < DORMANT * DAY))):
             continue
         hard, soft, proof = g.holds(full), [], []
         if blocked:
@@ -949,7 +964,7 @@ def find(g, repo, units, calls, own=()):
             hard.append("something that starts by itself (a login item or a cron job) uses it")
         if any(rel in c and inside(g.cwds.get(p, "/"), repo) for p, c in g.commands):
             hard.append("a running program was started with it")
-        if rebuilt:
+        if output:
             recipe = any(os.path.exists(os.path.join(os.path.dirname(full), x)) for x in ("package.json", "requirements.txt", "pyproject.toml", "Podfile", "uv.lock"))
             soft.append(("a fresh install downloads it again" if recipe else "no list of packages next to it, so nothing shows it could be installed again") if name in PACKAGES else "a cache the next build makes again" if name in CACHES else
                         "looks like build output, contents not checked: look inside, and make sure the project's own build makes it")
