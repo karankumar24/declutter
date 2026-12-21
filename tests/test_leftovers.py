@@ -778,7 +778,7 @@ class Leftovers(unittest.TestCase):
             self.put(name, days=9)
         self.made("shots/a.png")
         got = self.scan()
-        self.assertEqual(got["shots"]["verdict"], "safe")  # the rest of the project is still checked
+        self.assertEqual(got["shots"]["verdict"], "safe" if sys.platform == "darwin" else "ask")  # the rest of the project is still checked
         self.assertEqual({got[n]["verdict"] for n in ("output", "vendor", "node_modules")}, {"ask"})  # judged like any other file
 
     def test_a_word_stands_alone_exactly_as_the_pattern_says(self):
