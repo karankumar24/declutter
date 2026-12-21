@@ -37,7 +37,7 @@ def sh(*args, cwd=None):
     return r.stdout.strip()
 
 
-mac = unittest.skipUnless(sys.platform == "darwin", "Linux has no creation times, so nothing can be proved and everything is asked about")
+mac = unittest.skipUnless(sys.platform == "darwin", "Linux has no creation times, so a file a command made is always asked about")
 
 
 class Leftovers(unittest.TestCase):
@@ -400,6 +400,12 @@ class Leftovers(unittest.TestCase):
                 where = call.pop("where", "tmp")
                 self.said("Write", 9, file_path=str(self.repo / where / "report.md"), content="…", **call)
                 self.assertEqual(self.verdict("tmp")[0], "ask")
+
+    def test_a_file_the_write_tool_created_is_proved_everywhere(self):
+        # The Write tool's own record says it created the file, so this needs no creation time and holds on Linux too.
+        f = self.put("tmp/report.md")
+        self.said("Write", 9, file_path=str(f), content="…")
+        self.assertEqual(self.verdict("tmp")[0], "safe", self.verdict("tmp")[1])
 
     @mac
     def test_a_draft_you_changed_later_is_yours(self):
