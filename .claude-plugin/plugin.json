@@ -1,6 +1,6 @@
 {
   "name": "declutter",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "description": "Finds dead code, unused files and packages, stale docs and comments, and needless complexity in a scope you name, plus files Claude left behind. Proves each change is safe, removes nothing until you say so, and checks the project still works.",
   "author": {
     "name": "Karan Kumar",
